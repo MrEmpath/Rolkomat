@@ -23,8 +23,8 @@ This file is the primary entry point and operational contract for every AI agent
 | Path | Responsibility |
 |---|---|
 | `Rollkomat.slnx` | Visual Studio 2026 solution file linking `Rollkomat.App` and `Rollkomat.Core`. |
-| `src/Rollkomat.Core/` | Pure `.NET 10` domain models, configuration types (`AppSettings`), contracts, and defensive input validation (`ProjectInputValidator`). Must remain free of WPF UI dependencies. |
-| `src/Rollkomat.App/` | WPF desktop shell (`Views/`, `ViewModels/`, `appsettings.json`). Handles user interaction, dialogs, preview playback, and async orchestration without blocking the UI thread. |
+| `src/Rollkomat.Core/` | Pure `.NET 10` domain models, local settings store (`Configuration/`), defensive input validation (`Validation/`), read-only FFmpeg/FFprobe media probing & sampling (`Media/`), OpenAI-compatible Vision AI client & Master Skill prompts (`Ai/`), and Module 1 batch orchestration & atomic sidecar persistence (`Scanning/`). Must remain free of WPF UI dependencies. |
+| `src/Rollkomat.App/` | WPF desktop shell (`Views/`, `ViewModels/`, `Security/` Windows DPAPI token protection, `Services/` modal dialogs, `appsettings.json`). Handles Module 1 scanning UI, LM Studio token/model settings, and async orchestration without blocking the UI thread. |
 | `tools/` | Lightweight local Python AAF bridge (`aaf_bridge.py`, `requirements.txt`) invoked only for `AAF` export. |
 | `scripts/` | Local developer setup scripts (`setup-tools.ps1` for FFmpeg and `.venv` + `pyaaf2`). |
 | `.agents/` | Role definitions and handoff rules for the 6 collaborating AI agents. |

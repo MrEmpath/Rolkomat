@@ -42,8 +42,15 @@ To verify `pyaaf2` manually at any time:
 
 1. Open **`Rollkomat.slnx`** in **Visual Studio 2026**.
 2. Confirm **`Rollkomat.App`** is set as the Startup Project in Solution Explorer.
-3. Optional: adjust local endpoint or executable paths in `src/Rollkomat.App/appsettings.json` (do not store secrets in tracked files).
-4. Press **F5** to build and run with the Visual Studio debugger (or **Ctrl+F5** without debugging).
+3. Press **F5** to build and run with the Visual Studio debugger (or **Ctrl+F5** without debugging).
+4. In the **LM Studio Settings** tab:
+   - Enter your local server Base URL (default: `http://localhost:1234/v1`).
+   - Optionally enter your **API Bearer Token** (stored encrypted via **Windows DPAPI** in `%LocalAppData%\Rollkomat\local-settings.json`, strictly outside Git; leave blank when LM Studio authentication is disabled).
+   - Click **Test Connection & Load Models** (`GET /v1/models`) to select your loaded Vision model, then click **Save Settings**.
+5. In the **Module 1: Video Scanner** tab:
+   - Choose a folder of HD/4K clips (supports `.mp4`, `.mov`, `.mkv`, `.avi`, `.mts`, `.m2ts`, `.mxf`, `.wmv`, including **H.264** and **H.265/HEVC**, with subfolder scanning enabled by default).
+   - Enter your scanning prompt, pick a sampling preset (**Fast**, **Balanced**, **Detailed**, or custom interval/max frames), and click **Start Scan**.
+   - If existing `.rollkomat.json` files are detected, choose **Skip Existing**, **Overwrite All**, or **Cancel**. Uniform English v1.0 sidecar files (`<clip>.rollkomat.json`) are saved atomically beside each video clip without touching source media.
 
 ### Command-Line Build Check
 
@@ -67,8 +74,8 @@ Rollkomat/
 ├── .gitignore                      # Git exclusion patterns
 ├── .agents/                        # 6 specialized AI agent definitions
 ├── src/
-│   ├── Rollkomat.Core/             # Pure .NET 10 domain models, settings & input validation
-│   └── Rollkomat.App/              # WPF desktop UI (MVVM) & local appsettings.json
+│   ├── Rollkomat.Core/             # Pure .NET 10 domain, settings, validation, FFmpeg media, AI client & scanner
+│   └── Rollkomat.App/              # WPF desktop UI (MVVM), DPAPI token protector, dialogs & appsettings.json
 ├── tools/                          # Python AAF export bridge (requirements.txt, aaf_bridge.py)
 └── scripts/                        # Local companion tool setup (setup-tools.ps1)
 ```
