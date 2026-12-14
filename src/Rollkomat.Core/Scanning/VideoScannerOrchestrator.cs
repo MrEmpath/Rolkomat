@@ -8,8 +8,9 @@ namespace Rollkomat.Core.Scanning;
 
 /// <summary>
 /// Coordinates the complete Module 1 non-destructive video scanning pipeline:
-/// input validation -> read-only metadata probe & frame sampling -> frame-by-frame Vision analysis
-/// (with 1 JSON-repair retry) -> clip summary synthesis -> atomic uniform sidecar JSON persistence.
+/// input validation -> LM Studio preferred model guard -> read-only metadata probe &amp; frame sampling ->
+/// frame-by-frame Vision analysis (with 1 JSON-repair retry) -> clip summary synthesis ->
+/// atomic uniform sidecar JSON persistence.
 /// </summary>
 public sealed class VideoScannerOrchestrator
 {
@@ -34,7 +35,8 @@ public sealed class VideoScannerOrchestrator
     }
 
     /// <summary>
-    /// Scans all provided video clips sequentially, isolating errors per clip and cleaning up temporary frames.
+    /// Scans all discovered clips from a validated folder request sequentially, isolating errors per clip
+    /// and cleaning up temporary frames.
     /// </summary>
     public async Task<ScanBatchSummary> ScanClipsAsync(
         VideoScanRequest request,
@@ -49,6 +51,36 @@ public sealed class VideoScannerOrchestrator
             throw new ArgumentException(string.Join(" ", scanValidation.Errors), nameof(request));
         }
 
+        return await ExecuteScanCoreAsync(request, clips, aiSettings, progress, cancellationToken);
+    }
+
+    /// <summary>
+    /// Scans an explicit list of video clips that may reside across multiple folders
+    /// (for example, on-demand analysis of unanalyzed clips added to the Module 2 workspace).
+    /// </summary>
+    public async Task<ScanBatchSummary> ScanSpecificClipsAsync(
+        VideoScanRequest request,
+        IReadOnlyList<DiscoveredVideoClip> clips,
+        LocalAiUserSettings aiSettings,
+        IProgress<ScanProgressUpdate>? progress,
+        CancellationToken cancellationToken)
+    {
+        ValidationResult scanValidation = _scanValidator.Validate(request, requireExistingFolder: false);
+        if (!scanValidation.IsValid)
+        {
+            throw new ArgumentException(string.Join(" ", scanValidation.Errors), nameof(request));
+        }
+
+        return await ExecuteScanCoreAsync(request, clips, aiSettings, progress, cancellationToken);
+    }
+
+    private async Task<ScanBatchSummary> ExecuteScanCoreAsync(
+        VideoScanRequest request,
+        IReadOnlyList<DiscoveredVideoClip> clips,
+        LocalAiUserSettings aiSettings,
+        IProgress<ScanProgressUpdate>? progress,
+        CancellationToken cancellationToken)
+    {
         ValidationResult aiValidation = _aiSettingsValidator.Validate(aiSettings, requireModelId: true);
         if (!aiValidation.IsValid)
         {
@@ -62,8 +94,68 @@ public sealed class VideoScannerOrchestrator
         int failedCount = 0;
         bool wasCancelled = false;
         var errors = new List<string>();
-
         int totalClips = clips.Count;
+
+        bool hasClipToAnalyze = clips.Any(c =>
+            !(c.HasExistingSidecar && request.ExistingSidecarPolicy == ExistingSidecarPolicy.SkipExisting));
+
+        string activeModelId = aiSettings.EffectiveModule1ModelId;
+
+        // Enforce LM Studio Model Guard before extracting frames or querying the Vision model.
+        if (hasClipToAnalyze)
+        {
+            var guardProgress = new Progress<string>(msg =>
+                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, msg)));
+
+            try
+            {
+                ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
+                    aiSettings,
+                    activeModelId,
+                    guardProgress,
+                    cancellationToken);
+
+                if (!guardResult.IsReady)
+                {
+                    errors.Add(guardResult.Message);
+                    progress?.Report(new ScanProgressUpdate(
+                        CurrentClipIndex: 0,
+                        TotalClips: totalClips,
+                        CurrentClipName: string.Empty,
+                        CurrentFrameIndex: 0,
+                        TotalFramesInClip: 0,
+                        Message: $"Model Guard stopped scan: {guardResult.Message}",
+                        IsError: true));
+
+                    return new ScanBatchSummary(
+                        TotalDiscovered: totalClips,
+                        ProcessedCount: 0,
+                        SkippedCount: 0,
+                        FailedCount: totalClips,
+                        WasCancelled: false,
+                        Errors: errors);
+                }
+
+                activeModelId = guardResult.ActiveModelId;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new ScanBatchSummary(totalClips, 0, 0, 0, WasCancelled: true, Errors: errors);
+            }
+            catch (LocalAiAuthenticationException authEx)
+            {
+                errors.Add(authEx.Message);
+                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, authEx.Message, IsError: true));
+                return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
+            }
+            catch (Exception ex)
+            {
+                string guardError = $"Model Guard failed before scanning: {ex.Message}";
+                errors.Add(guardError);
+                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, guardError, IsError: true));
+                return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
+            }
+        }
 
         for (int clipIndex = 0; clipIndex < totalClips; clipIndex++)
         {
@@ -148,6 +240,7 @@ public sealed class VideoScannerOrchestrator
                         metadata,
                         request.UserPrompt,
                         aiSettings,
+                        activeModelId,
                         cancellationToken);
 
                     analyzedFrames.Add(new FrameAnalysisEntry(
@@ -174,6 +267,7 @@ public sealed class VideoScannerOrchestrator
                     request.UserPrompt,
                     analyzedFrames,
                     aiSettings,
+                    activeModelId,
                     cancellationToken);
 
                 var sidecar = new ClipSidecarDocument(
@@ -181,7 +275,7 @@ public sealed class VideoScannerOrchestrator
                     ScannedAtUtc: DateTimeOffset.UtcNow,
                     SourceFileName: clipName,
                     UserPrompt: request.UserPrompt.Trim(),
-                    ModelId: aiSettings.ModelId.Trim(),
+                    ModelId: activeModelId,
                     TechnicalMetadata: metadata,
                     ClipSummary: summary.ClipSummary,
                     OverallEditorNotes: summary.OverallEditorNotes,
@@ -199,7 +293,7 @@ public sealed class VideoScannerOrchestrator
                     TotalFramesInClip: sampledFrames.Count,
                     Message: $"Completed '{clipName}' ({metadata.Codec}, {analyzedFrames.Count} frames) -> {Path.GetFileName(clip.SidecarFilePath)}"));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 wasCancelled = true;
                 progress?.Report(new ScanProgressUpdate(
@@ -266,9 +360,11 @@ public sealed class VideoScannerOrchestrator
         VideoTechnicalMetadata metadata,
         string userPrompt,
         LocalAiUserSettings aiSettings,
+        string activeModelId,
         CancellationToken cancellationToken)
     {
         byte[] imageBytes = await File.ReadAllBytesAsync(frame.ImageFilePath, cancellationToken);
+        string frameSystemPrompt = aiSettings.EffectiveFrameAnalysisPrompt;
 
         string initialUserMessage = MasterSkillPrompts.BuildFrameUserMessage(
             clipName,
@@ -278,10 +374,11 @@ public sealed class VideoScannerOrchestrator
 
         string rawResponse = await _aiClient.AnalyzeFrameRawAsync(
             aiSettings,
-            MasterSkillPrompts.FrameAnalysisSystemPrompt,
+            frameSystemPrompt,
             initialUserMessage,
             imageBytes,
-            cancellationToken);
+            cancellationToken,
+            modelIdOverride: activeModelId);
 
         if (AiResponseParser.TryParseFrameAnalysis(rawResponse, out FrameAnalysisRawResult? firstAttempt, out string firstError) &&
             firstAttempt is not null)
@@ -298,10 +395,11 @@ public sealed class VideoScannerOrchestrator
 
         string retryResponse = await _aiClient.AnalyzeFrameRawAsync(
             aiSettings,
-            MasterSkillPrompts.FrameAnalysisSystemPrompt,
+            frameSystemPrompt,
             repairMessage,
             imageBytes,
-            cancellationToken);
+            cancellationToken,
+            modelIdOverride: activeModelId);
 
         if (AiResponseParser.TryParseFrameAnalysis(retryResponse, out FrameAnalysisRawResult? retryAttempt, out string retryError) &&
             retryAttempt is not null)
@@ -319,6 +417,7 @@ public sealed class VideoScannerOrchestrator
         string userPrompt,
         IReadOnlyList<FrameAnalysisEntry> analyzedFrames,
         LocalAiUserSettings aiSettings,
+        string activeModelId,
         CancellationToken cancellationToken)
     {
         try
@@ -331,9 +430,10 @@ public sealed class VideoScannerOrchestrator
 
             string rawSummary = await _aiClient.CompleteTextRawAsync(
                 aiSettings,
-                MasterSkillPrompts.ClipSummarySystemPrompt,
+                aiSettings.EffectiveClipSummaryPrompt,
                 summaryMessage,
-                cancellationToken);
+                cancellationToken,
+                modelIdOverride: activeModelId);
 
             if (AiResponseParser.TryParseClipSummary(rawSummary, out ClipSummaryRawResult? parsed, out _) &&
                 parsed is not null)
@@ -341,7 +441,7 @@ public sealed class VideoScannerOrchestrator
                 return parsed;
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

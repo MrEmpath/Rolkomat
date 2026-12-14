@@ -7,6 +7,7 @@ using Rollkomat.App.Services;
 using Rollkomat.App.ViewModels;
 using Rollkomat.App.Views;
 using Rollkomat.Core.Ai;
+using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
@@ -28,8 +29,8 @@ public partial class App : Application
 
         AppSettings settings = LoadSettings();
 
-        // Local Vision-LLM inference on consumer GPUs can take 30-180 seconds per frame;
-        // use a generous HTTP timeout while allowing immediate user cancellation via CancellationToken.
+        // Local Vision/Text LLM inference and model loading on consumer GPUs (for example, RTX 3060 12 GB)
+        // can take 30-180 seconds; use a generous timeout while honoring immediate CancellationToken cancellation.
         _httpClient = new HttpClient
         {
             Timeout = TimeSpan.FromMinutes(5)
@@ -38,12 +39,12 @@ public partial class App : Application
         var tokenProtector = new WindowsDpapiTokenProtector();
         var aiSettingsStore = new LocalAiSettingsStore(tokenProtector);
         var aiSettingsValidator = new LocalAiSettingsValidator();
-        var projectValidator = new ProjectInputValidator();
         var scanValidator = new VideoScanValidator();
         var discoveryService = new VideoFileDiscoveryService();
         var mediaService = new FfmpegVideoMediaService(settings.FfmpegPath, settings.FfprobePath);
         var aiClient = new OpenAiCompatibleLocalAiClient(_httpClient);
         var sidecarWriter = new SidecarJsonWriter();
+        var sidecarReader = new SidecarJsonReader();
         var scannerOrchestrator = new VideoScannerOrchestrator(
             scanValidator,
             aiSettingsValidator,
@@ -52,16 +53,33 @@ public partial class App : Application
             sidecarWriter);
         var existingSidecarDialog = new WpfExistingSidecarDialogService();
 
+        var reelProjectValidator = new ReelProjectValidator();
+        var workspaceAssetLoader = new WorkspaceAssetLoader(sidecarReader);
+        var audioBpmService = new FfmpegAudioBpmService(settings.FfmpegPath, settings.FfprobePath);
+        var reelAssemblyOrchestrator = new ReelAssemblyOrchestrator(
+            reelProjectValidator,
+            aiSettingsValidator,
+            aiClient);
+        var previewRenderService = new FfmpegPreviewRenderService(settings.FfmpegPath);
+        var reelProjectStore = new ReelProjectStore(reelProjectValidator);
+        var module2DialogService = new WpfModule2DialogService();
+
         _mainViewModel = new MainWindowViewModel(
             settings,
             aiSettingsStore,
             aiSettingsValidator,
-            projectValidator,
             scanValidator,
             discoveryService,
             aiClient,
             scannerOrchestrator,
-            existingSidecarDialog);
+            existingSidecarDialog,
+            reelProjectValidator,
+            workspaceAssetLoader,
+            audioBpmService,
+            reelAssemblyOrchestrator,
+            previewRenderService,
+            reelProjectStore,
+            module2DialogService);
 
         var mainWindow = new MainWindow(_mainViewModel);
         MainWindow = mainWindow;

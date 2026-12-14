@@ -1,7 +1,14 @@
 using Rollkomat.Core.Configuration;
-using Rollkomat.Core.Domain.Scanning;
 
 namespace Rollkomat.Core.Ai;
+
+/// <summary>
+/// Describes a single local model reported by LM Studio (/api/v1/models) or an OpenAI-compatible server (/v1/models).
+/// </summary>
+public sealed record LocalAiModelInfo(
+    string Id,
+    bool IsLoaded,
+    IReadOnlyList<string> LoadedInstanceIds);
 
 /// <summary>
 /// Result of testing connectivity and listing models from a local OpenAI-compatible AI server.
@@ -10,7 +17,19 @@ public sealed record LocalAiConnectionResult(
     bool IsSuccess,
     IReadOnlyList<string> Models,
     string Message,
-    int? StatusCode = null);
+    int? StatusCode = null,
+    IReadOnlyList<LocalAiModelInfo>? DetailedModels = null,
+    bool SupportsNativeModelManagement = false);
+
+/// <summary>
+/// Result of verifying and (when necessary) switching the loaded model in LM Studio via Model Guard.
+/// </summary>
+public sealed record ModelGuardResult(
+    bool IsReady,
+    string ActiveModelId,
+    bool SwitchedModels,
+    IReadOnlyList<string> UnloadedInstanceIds,
+    string Message);
 
 /// <summary>
 /// Parsed and validated per-frame analysis output returned by the local Vision model.
@@ -35,10 +54,21 @@ public sealed record ClipSummaryRawResult(
 public interface ILocalAiClient
 {
     /// <summary>
-    /// Verifies connectivity via GET /v1/models (sending Authorization: Bearer when configured) and returns model IDs.
+    /// Verifies connectivity and discovers available local models (preferring LM Studio /api/v1/models
+    /// so unloaded downloaded models are listed too, with automatic fallback to /v1/models).
     /// </summary>
     Task<LocalAiConnectionResult> TestConnectionAndListModelsAsync(
         LocalAiUserSettings settings,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Ensures <paramref name="preferredModelId"/> is currently loaded in LM Studio before a module executes.
+    /// If another model is occupying VRAM, unloads conflicting instance(s) first and then loads the preferred model.
+    /// </summary>
+    Task<ModelGuardResult> EnsurePreferredModelLoadedAsync(
+        LocalAiUserSettings settings,
+        string preferredModelId,
+        IProgress<string>? statusProgress,
         CancellationToken cancellationToken);
 
     /// <summary>
@@ -49,14 +79,16 @@ public interface ILocalAiClient
         string systemPrompt,
         string userMessage,
         byte[] jpegImageBytes,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null);
 
     /// <summary>
-    /// Sends a lightweight text-only prompt to synthesize clip-level summary, editor notes, and tags.
+    /// Sends a text-only prompt (for clip summary synthesis or Module 2 reel timeline planning).
     /// </summary>
     Task<string> CompleteTextRawAsync(
         LocalAiUserSettings settings,
         string systemPrompt,
         string userMessage,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null);
 }

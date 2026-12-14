@@ -4,23 +4,23 @@ using System.Windows.Input;
 using Microsoft.Win32;
 using Rollkomat.App.Services;
 using Rollkomat.Core.Ai;
+using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
-using Rollkomat.Core.Domain;
 using Rollkomat.Core.Domain.Scanning;
+using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
 using Rollkomat.Core.Validation;
 
 namespace Rollkomat.App.ViewModels;
 
 /// <summary>
-/// Main WPF ViewModel coordinating Module 1 (Local AI Video Scanner), LM Studio token/model settings,
-/// and the starter Project Input Validation demo without blocking the UI thread.
+/// Main WPF ViewModel coordinating Module 1 (Local AI Video Scanner), Module 2 (Reel Builder via child ViewModel),
+/// LM Studio dual preferred models, Bearer Token settings, and editable Master Skill prompts without blocking the UI thread.
 /// </summary>
 public sealed class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly LocalAiSettingsStore _aiSettingsStore;
     private readonly LocalAiSettingsValidator _aiSettingsValidator;
-    private readonly ProjectInputValidator _projectValidator;
     private readonly VideoScanValidator _scanValidator;
     private readonly VideoFileDiscoveryService _discoveryService;
     private readonly ILocalAiClient _aiClient;
@@ -30,6 +30,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly AsyncRelayCommand _testConnectionCommand;
     private readonly RelayCommand _saveAiSettingsCommand;
     private readonly RelayCommand _clearBearerTokenCommand;
+    private readonly RelayCommand _resetFrameMasterPromptCommand;
+    private readonly RelayCommand _resetSummaryMasterPromptCommand;
+    private readonly RelayCommand _resetAssemblyMasterPromptCommand;
     private readonly AsyncRelayCommand _startScanCommand;
     private readonly RelayCommand _cancelScanCommand;
 
@@ -37,15 +40,19 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isUpdatingPresetFields;
     private bool _disposed;
 
-    // --- LM Studio Settings fields ---
+    // --- LM Studio Settings & Master Prompts ---
     private string _localAiBaseUrl;
     private string _selectedModelId;
+    private string _selectedModule2ModelId;
     private string _bearerTokenInput;
     private bool _hasSavedBearerToken;
+    private string _frameAnalysisMasterPrompt;
+    private string _clipSummaryMasterPrompt;
+    private string _reelAssemblyMasterPrompt;
     private bool _isTestingConnection;
-    private string _settingsStatusText = "Configure your LM Studio URL, optional API Bearer Token, and test the connection.";
+    private string _settingsStatusText = "Configure your LM Studio URL, preferred Module 1 / Module 2 models, optional Bearer Token, and Master Prompts.";
 
-    // --- Module 1 Video Scanner fields ---
+    // --- Module 1 Video Scanner ---
     private string _scanFolderPath = string.Empty;
     private bool _includeSubfolders = true;
     private string _scanPrompt = "Analyze these clips for sharp shots, energetic movement, and usable moments for a short-form reel.";
@@ -56,32 +63,26 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private double _scanProgressPercent;
     private string _scanStatusText = "Select a folder with video clips, enter your prompt, and click 'Start Scan'.";
 
-    // --- Starter Project Setup Validation fields ---
-    private string _projectName = "SampleReel";
-    private string _sourceFolderPath = string.Empty;
-    private VideoResolutionPreset _selectedResolution = VideoResolutionPreset.FullHd1080p;
-    private ExportFormat _selectedExportFormat = ExportFormat.Xml;
-    private string _targetBpmText = string.Empty;
-    private string _audioTrackPath = string.Empty;
-    private string _editorPrompt = "Find sharp, dynamic shots and match pacing to the music.";
-    private string _validationSummary = "Fill in project inputs and click 'Validate Project Input' to run defensive checks.";
-    private bool _isLastValidationValid;
-
     public MainWindowViewModel(
         AppSettings settings,
         LocalAiSettingsStore aiSettingsStore,
         LocalAiSettingsValidator aiSettingsValidator,
-        ProjectInputValidator projectValidator,
         VideoScanValidator scanValidator,
         VideoFileDiscoveryService discoveryService,
         ILocalAiClient aiClient,
         VideoScannerOrchestrator scannerOrchestrator,
-        IExistingSidecarDialogService existingSidecarDialogService)
+        IExistingSidecarDialogService existingSidecarDialogService,
+        ReelProjectValidator reelProjectValidator,
+        WorkspaceAssetLoader workspaceAssetLoader,
+        IAudioBpmService audioBpmService,
+        ReelAssemblyOrchestrator reelAssemblyOrchestrator,
+        IPreviewRenderService previewRenderService,
+        ReelProjectStore reelProjectStore,
+        IModule2DialogService module2DialogService)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _aiSettingsStore = aiSettingsStore ?? throw new ArgumentNullException(nameof(aiSettingsStore));
         _aiSettingsValidator = aiSettingsValidator ?? throw new ArgumentNullException(nameof(aiSettingsValidator));
-        _projectValidator = projectValidator ?? throw new ArgumentNullException(nameof(projectValidator));
         _scanValidator = scanValidator ?? throw new ArgumentNullException(nameof(scanValidator));
         _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
         _aiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
@@ -91,36 +92,75 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         LocalAiUserSettings loadedAi = _aiSettingsStore.Load(settings);
         _localAiBaseUrl = loadedAi.BaseUrl;
         _selectedModelId = loadedAi.ModelId;
+        _selectedModule2ModelId = loadedAi.Module2ModelId;
         _bearerTokenInput = loadedAi.ApiBearerToken;
         _hasSavedBearerToken = loadedAi.HasBearerToken;
+        _frameAnalysisMasterPrompt = loadedAi.EffectiveFrameAnalysisPrompt;
+        _clipSummaryMasterPrompt = loadedAi.EffectiveClipSummaryPrompt;
+        _reelAssemblyMasterPrompt = loadedAi.EffectiveReelAssemblyPrompt;
 
-        if (!string.IsNullOrWhiteSpace(_selectedModelId))
-        {
-            AvailableModels.Add(_selectedModelId);
-        }
+        AddModelIfMissing(_selectedModelId);
+        AddModelIfMissing(_selectedModule2ModelId);
+
+        ReelBuilder = new ReelBuilderViewModel(
+            appSettings: settings,
+            getCurrentAiSettings: BuildCurrentAiSettings,
+            getModule1ScanDefaults: BuildCurrentModule1ScanDefaults,
+            isExternalBusy: () => IsScanning || IsTestingConnection,
+            projectValidator: reelProjectValidator,
+            aiSettingsValidator: aiSettingsValidator,
+            workspaceLoader: workspaceAssetLoader,
+            audioBpmService: audioBpmService,
+            assemblyOrchestrator: reelAssemblyOrchestrator,
+            previewRenderService: previewRenderService,
+            projectStore: reelProjectStore,
+            scannerOrchestrator: scannerOrchestrator,
+            dialogService: module2DialogService);
+
+        ReelBuilder.BusyStateChanged += OnReelBuilderBusyChanged;
 
         _testConnectionCommand = new AsyncRelayCommand(
             TestConnectionAndLoadModelsAsync,
-            canExecute: () => !IsTestingConnection && !IsScanning,
+            canExecute: () => !IsAnyOperationBusy,
             onException: ex => SettingsStatusText = $"Connection test failed: {ex.Message}");
 
-        _saveAiSettingsCommand = new RelayCommand(SaveAiSettings, canExecute: () => !IsTestingConnection && !IsScanning);
-        _clearBearerTokenCommand = new RelayCommand(ClearBearerToken, canExecute: () => !IsTestingConnection && !IsScanning);
+        _saveAiSettingsCommand = new RelayCommand(SaveAiSettings, canExecute: () => !IsAnyOperationBusy);
+        _clearBearerTokenCommand = new RelayCommand(ClearBearerToken, canExecute: () => !IsAnyOperationBusy);
 
-        BrowseScanFolderCommand = new RelayCommand(BrowseScanFolder, canExecute: () => !IsScanning);
+        _resetFrameMasterPromptCommand = new RelayCommand(
+            () =>
+            {
+                FrameAnalysisMasterPrompt = MasterSkillPrompts.FrameAnalysisSystemPrompt;
+                SettingsStatusText = "Module 1 Frame Analysis master prompt restored to built-in default (click 'Save Settings' to persist).";
+            },
+            canExecute: () => !IsAnyOperationBusy);
+
+        _resetSummaryMasterPromptCommand = new RelayCommand(
+            () =>
+            {
+                ClipSummaryMasterPrompt = MasterSkillPrompts.ClipSummarySystemPrompt;
+                SettingsStatusText = "Module 1 Clip Summary master prompt restored to built-in default (click 'Save Settings' to persist).";
+            },
+            canExecute: () => !IsAnyOperationBusy);
+
+        _resetAssemblyMasterPromptCommand = new RelayCommand(
+            () =>
+            {
+                ReelAssemblyMasterPrompt = MasterSkillPrompts.ReelAssemblySystemPrompt;
+                SettingsStatusText = "Module 2 Reel Assembly master prompt restored to built-in default (click 'Save Settings' to persist).";
+            },
+            canExecute: () => !IsAnyOperationBusy);
+
+        BrowseScanFolderCommand = new RelayCommand(BrowseScanFolder, canExecute: () => !IsAnyOperationBusy);
         _startScanCommand = new AsyncRelayCommand(
             StartScanAsync,
-            canExecute: () => !IsScanning && !IsTestingConnection,
+            canExecute: () => !IsAnyOperationBusy,
             onException: ex =>
             {
                 ScanStatusText = $"Unexpected scanner error: {ex.Message}";
                 AppendScanLog($"[ERROR] {ex.Message}");
             });
         _cancelScanCommand = new RelayCommand(CancelScan, canExecute: () => IsScanning);
-
-        BrowseFolderCommand = new RelayCommand(BrowseSourceFolder);
-        BrowseAudioCommand = new RelayCommand(BrowseAudioTrack);
-        ValidateCommand = new RelayCommand(ValidateInputs);
     }
 
     /// <summary>
@@ -129,6 +169,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public event EventHandler? BearerTokenCleared;
 
     public AppSettings Settings { get; }
+
+    public ReelBuilderViewModel ReelBuilder { get; }
 
     public string LocalSettingsFilePath => _aiSettingsStore.SettingsFilePath;
 
@@ -139,14 +181,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<SamplingPreset> AvailableSamplingPresets { get; } =
         Enum.GetValues<SamplingPreset>();
 
-    public IReadOnlyList<VideoResolutionPreset> AvailableResolutions { get; } =
-        Enum.GetValues<VideoResolutionPreset>();
-
-    public IReadOnlyList<ExportFormat> AvailableExportFormats { get; } =
-        Enum.GetValues<ExportFormat>();
+    private bool IsAnyOperationBusy => IsScanning || IsTestingConnection || ReelBuilder.IsBusy;
 
     // =========================================================================
-    // LM Studio Settings Properties
+    // LM Studio Settings & Master Prompts Properties
     // =========================================================================
 
     public string LocalAiBaseUrl
@@ -161,6 +199,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Preferred LM Studio model for Module 1 (Video Analysis / Vision).
+    /// </summary>
     public string SelectedModelId
     {
         get => _selectedModelId;
@@ -171,6 +212,40 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ActiveAiSummary));
             }
         }
+    }
+
+    /// <summary>
+    /// Optional preferred LM Studio model for Module 2 (Reel Assembly / Text LLM).
+    /// Falls back to <see cref="SelectedModelId"/> when empty.
+    /// </summary>
+    public string SelectedModule2ModelId
+    {
+        get => _selectedModule2ModelId;
+        set
+        {
+            if (SetProperty(ref _selectedModule2ModelId, value))
+            {
+                OnPropertyChanged(nameof(ActiveAiSummary));
+            }
+        }
+    }
+
+    public string FrameAnalysisMasterPrompt
+    {
+        get => _frameAnalysisMasterPrompt;
+        set => SetProperty(ref _frameAnalysisMasterPrompt, value);
+    }
+
+    public string ClipSummaryMasterPrompt
+    {
+        get => _clipSummaryMasterPrompt;
+        set => SetProperty(ref _clipSummaryMasterPrompt, value);
+    }
+
+    public string ReelAssemblyMasterPrompt
+    {
+        get => _reelAssemblyMasterPrompt;
+        set => SetProperty(ref _reelAssemblyMasterPrompt, value);
     }
 
     public bool HasSavedBearerToken
@@ -197,9 +272,12 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         get
         {
-            string modelLabel = string.IsNullOrWhiteSpace(SelectedModelId) ? "(no model selected)" : SelectedModelId.Trim();
-            string authLabel = !string.IsNullOrWhiteSpace(_bearerTokenInput) ? "Bearer Token ON" : "No Auth Token";
-            return $"LM Studio: {LocalAiBaseUrl}  |  Model: {modelLabel}  |  Auth: {authLabel}";
+            string m1 = string.IsNullOrWhiteSpace(SelectedModelId) ? "(not set)" : SelectedModelId.Trim();
+            string m2 = string.IsNullOrWhiteSpace(SelectedModule2ModelId)
+                ? $"{m1} (fallback)"
+                : SelectedModule2ModelId.Trim();
+            string authLabel = !string.IsNullOrWhiteSpace(_bearerTokenInput) ? "Bearer ON" : "No Auth";
+            return $"LM Studio: {LocalAiBaseUrl}  |  M1 Model: {m1}  |  M2 Model: {m2}  |  Auth: {authLabel}";
         }
     }
 
@@ -210,10 +288,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _isTestingConnection, value))
             {
-                _testConnectionCommand.RaiseCanExecuteChanged();
-                _saveAiSettingsCommand.RaiseCanExecuteChanged();
-                _clearBearerTokenCommand.RaiseCanExecuteChanged();
-                _startScanCommand.RaiseCanExecuteChanged();
+                RefreshGlobalCommands();
             }
         }
     }
@@ -227,15 +302,12 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public ICommand TestConnectionCommand => _testConnectionCommand;
     public ICommand SaveAiSettingsCommand => _saveAiSettingsCommand;
     public ICommand ClearBearerTokenCommand => _clearBearerTokenCommand;
+    public ICommand ResetFrameMasterPromptCommand => _resetFrameMasterPromptCommand;
+    public ICommand ResetSummaryMasterPromptCommand => _resetSummaryMasterPromptCommand;
+    public ICommand ResetAssemblyMasterPromptCommand => _resetAssemblyMasterPromptCommand;
 
-    /// <summary>
-    /// Supplies the initially loaded token to populate the masked WPF PasswordBox on startup.
-    /// </summary>
     public string GetInitialBearerToken() => _bearerTokenInput;
 
-    /// <summary>
-    /// Updates the in-memory Bearer token whenever the user edits the masked WPF PasswordBox.
-    /// </summary>
     public void SetBearerTokenInput(string token)
     {
         _bearerTokenInput = token ?? string.Empty;
@@ -319,12 +391,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isScanning, value))
             {
                 OnPropertyChanged(nameof(IsNotScanning));
-                _startScanCommand.RaiseCanExecuteChanged();
-                _cancelScanCommand.RaiseCanExecuteChanged();
-                _testConnectionCommand.RaiseCanExecuteChanged();
-                _saveAiSettingsCommand.RaiseCanExecuteChanged();
-                _clearBearerTokenCommand.RaiseCanExecuteChanged();
-                (BrowseScanFolderCommand as RelayCommand)?.RaiseCanExecuteChanged();
+                RefreshGlobalCommands();
             }
         }
     }
@@ -348,76 +415,57 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public ICommand CancelScanCommand => _cancelScanCommand;
 
     // =========================================================================
-    // Starter Project Setup Validation Properties
-    // =========================================================================
-
-    public string ProjectName
-    {
-        get => _projectName;
-        set => SetProperty(ref _projectName, value);
-    }
-
-    public string SourceFolderPath
-    {
-        get => _sourceFolderPath;
-        set => SetProperty(ref _sourceFolderPath, value);
-    }
-
-    public VideoResolutionPreset SelectedResolution
-    {
-        get => _selectedResolution;
-        set => SetProperty(ref _selectedResolution, value);
-    }
-
-    public ExportFormat SelectedExportFormat
-    {
-        get => _selectedExportFormat;
-        set => SetProperty(ref _selectedExportFormat, value);
-    }
-
-    public string TargetBpmText
-    {
-        get => _targetBpmText;
-        set => SetProperty(ref _targetBpmText, value);
-    }
-
-    public string AudioTrackPath
-    {
-        get => _audioTrackPath;
-        set => SetProperty(ref _audioTrackPath, value);
-    }
-
-    public string EditorPrompt
-    {
-        get => _editorPrompt;
-        set => SetProperty(ref _editorPrompt, value);
-    }
-
-    public string ValidationSummary
-    {
-        get => _validationSummary;
-        private set => SetProperty(ref _validationSummary, value);
-    }
-
-    public bool IsLastValidationValid
-    {
-        get => _isLastValidationValid;
-        private set => SetProperty(ref _isLastValidationValid, value);
-    }
-
-    public ICommand BrowseFolderCommand { get; }
-    public ICommand BrowseAudioCommand { get; }
-    public ICommand ValidateCommand { get; }
-
-    // =========================================================================
     // LM Studio Settings Handlers
     // =========================================================================
 
-    private LocalAiUserSettings BuildCurrentAiSettings() =>
-        new(
+    private LocalAiUserSettings BuildCurrentAiSettings()
+    {
+        // Persist empty string when unchanged from built-in default so future default upgrades apply cleanly.
+        string frameOverride = IsDefaultPrompt(FrameAnalysisMasterPrompt, MasterSkillPrompts.FrameAnalysisSystemPrompt)
+            ? string.Empty
+            : (FrameAnalysisMasterPrompt?.Trim() ?? string.Empty);
+
+        string summaryOverride = IsDefaultPrompt(ClipSummaryMasterPrompt, MasterSkillPrompts.ClipSummarySystemPrompt)
+            ? string.Empty
+            : (ClipSummaryMasterPrompt?.Trim() ?? string.Empty);
+
+        string assemblyOverride = IsDefaultPrompt(ReelAssemblyMasterPrompt, MasterSkillPrompts.ReelAssemblySystemPrompt)
+            ? string.Empty
+            : (ReelAssemblyMasterPrompt?.Trim() ?? string.Empty);
+
+        return new LocalAiUserSettings(
             BaseUrl: LocalAiBaseUrl?.Trim() ?? string.Empty,
             ModelId: SelectedModelId?.Trim() ?? string.Empty,
-            ApiBearerToken: _bearerTokenInput?.Trim() ?? string.Empty);
+            ApiBearerToken: _bearerTokenInput?.Trim() ?? string.Empty,
+            Module2ModelId: SelectedModule2ModelId?.Trim() ?? string.Empty,
+            FrameAnalysisMasterPrompt: frameOverride,
+            ClipSummaryMasterPrompt: summaryOverride,
+            ReelAssemblyMasterPrompt: assemblyOverride);
+    }
+
+    private VideoScanRequest BuildCurrentModule1ScanDefaults()
+    {
+        double interval = TryParseDecimalInput(SamplingIntervalText, out double parsedInterval) && parsedInterval >= 0.25
+            ? parsedInterval
+            : 2.0;
+
+        int maxFrames = int.TryParse(MaxFramesPerClipText?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedMax) &&
+                        parsedMax is >= 1 and <= 200
+            ? parsedMax
+            : 20;
+
+        string prompt = string.IsNullOrWhiteSpace(ScanPrompt)
+            ? "Analyze these clips for sharp shots, movement, lighting, and usable moments for a short-form reel."
+            : ScanPrompt.Trim();
+
+        return new VideoScanRequest(
+            SourceFolderPath: string.IsNullOrWhiteSpace(ScanFolderPath) ? Environment.CurrentDirectory : ScanFolderPath.Trim(),
+            UserPrompt: prompt,
+            IncludeSubfolders: IncludeSubfolders,
+            SamplingIntervalSeconds: interval,
+            MaxFramesPerClip: maxFrames,
+            ExistingSidecarPolicy: ExistingSidecarPolicy.SkipExisting);
+    }
 
     private async Task TestConnectionAndLoadModelsAsync()
     {
@@ -430,7 +478,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         IsTestingConnection = true;
-        SettingsStatusText = $"Connecting to {candidate.BaseUrl.TrimEnd('/')}/models...";
+        SettingsStatusText = $"Connecting to {candidate.BaseUrl} and querying local models...";
 
         try
         {
@@ -439,22 +487,45 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
             if (result.IsSuccess)
             {
-                string previousSelection = SelectedModelId;
-                AvailableModels.Clear();
+                string previousM1 = SelectedModelId;
+                string previousM2 = SelectedModule2ModelId;
 
+                AvailableModels.Clear();
                 foreach (string model in result.Models)
                 {
                     AvailableModels.Add(model);
                 }
 
-                if (!string.IsNullOrWhiteSpace(previousSelection) &&
-                    AvailableModels.Contains(previousSelection))
+                string? matchedM1 = !string.IsNullOrWhiteSpace(previousM1)
+                    ? AvailableModels.FirstOrDefault(m => string.Equals(m, previousM1.Trim(), StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                if (matchedM1 is not null)
                 {
-                    SelectedModelId = previousSelection;
+                    SelectedModelId = matchedM1;
+                }
+                else if (!string.IsNullOrWhiteSpace(previousM1))
+                {
+                    AddModelIfMissing(previousM1);
+                    SelectedModelId = previousM1.Trim();
                 }
                 else if (AvailableModels.Count > 0)
                 {
                     SelectedModelId = AvailableModels[0];
+                }
+
+                string? matchedM2 = !string.IsNullOrWhiteSpace(previousM2)
+                    ? AvailableModels.FirstOrDefault(m => string.Equals(m, previousM2.Trim(), StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                if (matchedM2 is not null)
+                {
+                    SelectedModule2ModelId = matchedM2;
+                }
+                else if (!string.IsNullOrWhiteSpace(previousM2))
+                {
+                    AddModelIfMissing(previousM2);
+                    SelectedModule2ModelId = previousM2.Trim();
                 }
             }
 
@@ -481,8 +552,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             _aiSettingsStore.Save(candidate);
             HasSavedBearerToken = candidate.HasBearerToken;
             SettingsStatusText = candidate.HasBearerToken
-                ? $"Settings saved to '{LocalSettingsFilePath}' (Bearer token encrypted with Windows DPAPI)."
-                : $"Settings saved to '{LocalSettingsFilePath}' (no Bearer token stored).";
+                ? $"Settings & Master Prompts saved to '{LocalSettingsFilePath}' (Bearer token encrypted via Windows DPAPI)."
+                : $"Settings & Master Prompts saved to '{LocalSettingsFilePath}' (no Bearer token stored).";
             OnPropertyChanged(nameof(TokenStatusSummary));
             OnPropertyChanged(nameof(ActiveAiSummary));
         }
@@ -545,7 +616,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         {
             ScanStatusText = "LM Studio settings incomplete:\n" +
                              string.Join(Environment.NewLine, aiValidation.Errors.Select(e => $"- {e}"));
-            AppendScanLog("[VALIDATION] Configure LM Studio Settings (URL & Vision model) before scanning.");
+            AppendScanLog("[VALIDATION] Configure LM Studio Settings (URL & Module 1 Preferred Model) before scanning.");
             return;
         }
 
@@ -665,7 +736,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         if (update.TotalClips > 0)
         {
-            double clipBase = (double)(Math.Max(0, update.CurrentClipIndex - 1)) / update.TotalClips;
+            double clipBase = (double)Math.Max(0, update.CurrentClipIndex - 1) / update.TotalClips;
             double frameFraction = update.TotalFramesInClip > 0
                 ? (double)update.CurrentFrameIndex / update.TotalFramesInClip
                 : 0.0;
@@ -679,79 +750,40 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     private void AppendScanLog(string line)
     {
-        string timestamped = $"{DateTime.Now:HH:mm:ss} {line}";
-        ScanLogEntries.Add(timestamped);
+        ScanLogEntries.Add($"{DateTime.Now:HH:mm:ss} {line}");
     }
 
-    // =========================================================================
-    // Starter Project Setup Validation Handlers
-    // =========================================================================
+    private void OnReelBuilderBusyChanged(object? sender, EventArgs e) => RefreshGlobalCommands();
 
-    private void BrowseSourceFolder()
+    private void RefreshGlobalCommands()
     {
-        var dialog = new OpenFolderDialog
-        {
-            Title = "Select folder containing source video clips (read-only)"
-        };
-
-        if (dialog.ShowDialog() == true)
-        {
-            SourceFolderPath = dialog.FolderName;
-        }
+        _startScanCommand.RaiseCanExecuteChanged();
+        _cancelScanCommand.RaiseCanExecuteChanged();
+        _testConnectionCommand.RaiseCanExecuteChanged();
+        _saveAiSettingsCommand.RaiseCanExecuteChanged();
+        _clearBearerTokenCommand.RaiseCanExecuteChanged();
+        _resetFrameMasterPromptCommand.RaiseCanExecuteChanged();
+        _resetSummaryMasterPromptCommand.RaiseCanExecuteChanged();
+        _resetAssemblyMasterPromptCommand.RaiseCanExecuteChanged();
+        (BrowseScanFolderCommand as RelayCommand)?.RaiseCanExecuteChanged();
+        ReelBuilder.RefreshCommandStates();
     }
 
-    private void BrowseAudioTrack()
+    private void AddModelIfMissing(string? modelId)
     {
-        var dialog = new OpenFileDialog
+        if (!string.IsNullOrWhiteSpace(modelId) &&
+            !AvailableModels.Contains(modelId.Trim(), StringComparer.OrdinalIgnoreCase))
         {
-            Title = "Select MP3 audio track",
-            Filter = "MP3 Audio (*.mp3)|*.mp3"
-        };
-
-        if (dialog.ShowDialog() == true)
-        {
-            AudioTrackPath = dialog.FileName;
+            AvailableModels.Add(modelId.Trim());
         }
     }
 
-    private void ValidateInputs()
-    {
-        double? parsedBpm = null;
-        if (!string.IsNullOrWhiteSpace(TargetBpmText))
-        {
-            if (!TryParseDecimalInput(TargetBpmText, out double bpmValue))
-            {
-                IsLastValidationValid = false;
-                ValidationSummary = "Validation failed:\n- Target BPM must be a valid number (for example, 120 or 128.5).";
-                return;
-            }
-
-            parsedBpm = bpmValue;
-        }
-
-        var request = new ProjectInputRequest(
-            ProjectName: ProjectName,
-            SourceFolderPath: SourceFolderPath,
-            ResolutionPreset: SelectedResolution,
-            ExportFormat: SelectedExportFormat,
-            EditorPrompt: EditorPrompt,
-            TargetBpm: parsedBpm,
-            AudioTrackPath: string.IsNullOrWhiteSpace(AudioTrackPath) ? null : AudioTrackPath);
-
-        ValidationResult result = _projectValidator.Validate(request, requireExistingPaths: true);
-        IsLastValidationValid = result.IsValid;
-
-        if (result.IsValid)
-        {
-            ValidationSummary =
-                $"Validation passed. Ready for future Module 2 execution ({SelectedResolution}, {SelectedExportFormat}). Source video files remain strictly read-only.";
-        }
-        else
-        {
-            string formattedErrors = string.Join(Environment.NewLine, result.Errors.Select(error => $"- {error}"));
-            ValidationSummary = $"Validation failed:{Environment.NewLine}{formattedErrors}";
-        }
-    }
+    private static bool IsDefaultPrompt(string? value, string builtInDefault) =>
+        string.IsNullOrWhiteSpace(value) ||
+        string.Equals(
+            value.Replace("\r\n", "\n").Trim(),
+            builtInDefault.Replace("\r\n", "\n").Trim(),
+            StringComparison.Ordinal);
 
     private static bool TryParseDecimalInput(string? rawInput, out double value)
     {
@@ -761,7 +793,6 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        // Support both '.' and Polish locale ',' decimal separators without allowing ambiguous thousand separators.
         string normalized = rawInput.Trim();
         if (normalized.Contains(',') && !normalized.Contains('.'))
         {
@@ -781,13 +812,16 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        ReelBuilder.BusyStateChanged -= OnReelBuilderBusyChanged;
+        ReelBuilder.Dispose();
+
         try
         {
             _scanCts?.Cancel();
         }
         catch (ObjectDisposedException)
         {
-            // Ignore if already disposed during shutdown.
+            // Ignore during shutdown.
         }
 
         _scanCts?.Dispose();
