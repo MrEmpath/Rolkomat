@@ -1,0 +1,63 @@
+# Visual Studio & IDE local workspace files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vscode/
+.idea/
+
+# Stack-specific dependency directories
+.venv/
+venv/
+__pycache__/
+*.pyc
+packages/
+.nuget/
+
+# Build, intermediate & test artifacts
+bin/
+obj/
+out/
+dist/
+build/
+TestResults/
+
+# Secrets, local overrides & certificates
+.env
+.env.*
+*.local.json
+secrets.json
+appsettings.Local.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+
+# Standard mobile/signing keystore patterns
+*.keystore
+*.jks
+keystore.properties
+local.properties
+
+# Logs, temporary files & crash dumps
+*.log
+logs/
+*.tmp
+*.dmp
+crashdumps/
+
+# Local media assets, generated previews & user sidecar outputs
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.mxf
+*.mp3
+*.wav
+*.veg
+*.rkmproj
+*.rollkomat.json
+previews/
+cache/

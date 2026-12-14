@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rollkomat.App/Rollkomat.App.csproj" />
+    <Project Path="src/Rollkomat.Core/Rollkomat.Core.csproj" />
+  </Folder>
+</Solution>

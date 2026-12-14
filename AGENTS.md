@@ -1,0 +1,96 @@
+# AGENTS.md — Rollkomat AI Agent Guide
+
+This file is the primary entry point and operational contract for every AI agent working in the **Rollkomat** repository.
+
+## Project Overview & Stack
+
+- **Application:** Rollkomat — local, offline Windows desktop application for:
+  1. **Module 1 (Local AI Video Scanner):** Non-destructive video clip analysis using a local Vision/LLM server (LM Studio by default via OpenAI-compatible HTTP API), saving uniform structured sidecar JSON files alongside each video clip.
+  2. **Module 2 (Beat-Aware Reel Builder):** Automated short-form reel assembly from existing clip descriptions, optional manual still images (`.jpg`, `.png`, `.bmp`), and an `.mp3` audio track (with optional BPM detection), including simple clip preview, iterative shot locking/regeneration, and timeline export compatible with **VEGAS Pro 19** (`EDL`, `XML`, `AAF`).
+- **Target Platform:** Windows Desktop only (`net10.0-windows`).
+- **Stack:**
+  - **Language & Runtime:** C# on **.NET 10 LTS** (`net10.0` for Core, `net10.0-windows` for WPF App)
+  - **UI Framework:** WPF (Windows Presentation Foundation) with lightweight MVVM (no heavy external UI/MVVM frameworks)
+  - **Serialization & Storage:** `System.Text.Json` for uniform clip sidecars and separate project/app data files
+  - **Local Companion Tools:**
+    - **LM Studio** (or any OpenAI-compatible local inference server)
+    - **FFmpeg / FFprobe** (strictly read-only on source video clips for frame sampling, metadata probing, and fast preview generation)
+    - **Python `.venv` + `pyaaf2`** (`tools/aaf_bridge.py`) for binary AAF timeline generation
+- **IDE Setup:** Visual Studio 2026 with the **.NET desktop development** workload. Open `Rollkomat.slnx` and press **F5** to build and run.
+
+## Architecture & Directory Map
+
+| Path | Responsibility |
+|---|---|
+| `Rollkomat.slnx` | Visual Studio 2026 solution file linking `Rollkomat.App` and `Rollkomat.Core`. |
+| `src/Rollkomat.Core/` | Pure `.NET 10` domain models, configuration types (`AppSettings`), contracts, and defensive input validation (`ProjectInputValidator`). Must remain free of WPF UI dependencies. |
+| `src/Rollkomat.App/` | WPF desktop shell (`Views/`, `ViewModels/`, `appsettings.json`). Handles user interaction, dialogs, preview playback, and async orchestration without blocking the UI thread. |
+| `tools/` | Lightweight local Python AAF bridge (`aaf_bridge.py`, `requirements.txt`) invoked only for `AAF` export. |
+| `scripts/` | Local developer setup scripts (`setup-tools.ps1` for FFmpeg and `.venv` + `pyaaf2`). |
+| `.agents/` | Role definitions and handoff rules for the 6 collaborating AI agents. |
+| `DOMAIN_CONTEXT.md` | Living domain rules, glossary, scope boundaries, and dated product decisions (maintained by `project-owner`). |
+| `CHANGELOG.md` | Chronological log of QA-verified changes (maintained by `scribe`). |
+| `bugs.md` | Structured defect tracker (maintained by `qa-engineer`). |
+
+## Coding, Naming, Commenting & Validation Standards
+
+### Naming Conventions (C# / .NET / WPF)
+- **Namespaces, classes, records, enums, methods, properties, events:** `PascalCase`
+- **Local variables and parameters:** `camelCase`
+- **Private instance fields:** `_camelCase`
+- **Interfaces:** `IPascalCase`
+- **Async methods:** Always end with `Async` and accept a `CancellationToken` for I/O, FFmpeg, Python, or local AI operations.
+- **XAML files:** Views in `Views/` (`*Window.xaml`, `*View.xaml`) paired with matching ViewModels in `ViewModels/` (`*ViewModel.cs`).
+
+### Commenting Rules
+- Write all code, comments, identifiers, and documentation **exclusively in English**.
+- Document public domain types and services with concise XML summary comments (`///`).
+- Inline comments must explain **why** a non-obvious decision, invariant, or format quirk exists (e.g., VEGAS Pro 19 timebase rules, read-only FFmpeg guarantees, or path sanitization rationale) — never narrate obvious syntax.
+
+### Mandatory Defensive Input Validation Rules
+- **Non-Destructive Media Invariant (HARD RULE):** Neither Rollkomat nor any agent/helper may ever modify, overwrite, rename, re-encode in place, or delete original source video, image, or audio files.
+- Validate **all** user, file, configuration, CLI, and local AI outputs before core logic executes:
+  - Reject `null`, empty, whitespace, control-character, and overly long strings.
+  - Reject parent directory traversal (`..`) and unnormalized/malformed filesystem paths.
+  - Strictly enforce allow-listed extensions (`.mp3` for audio; `.jpg`, `.jpeg`, `.png`, `.bmp` for manual still images; explicit video allow-list for Module 1).
+  - Validate numeric ranges (`TargetBpm`, FPS, frame numbers, clip durations, resolution presets) and guard enums with `Enum.IsDefined`.
+  - Pass external arguments to `FFmpeg`, `FFprobe`, and Python using `ProcessStartInfo.ArgumentList` (never raw interpolated shell strings) to prevent argument injection and handle Windows spaces/diacritics safely.
+  - Treat all local AI JSON responses as untrusted input: validate schema compliance and recover gracefully on malformed output.
+
+## `.aiignore` Compliance Rule (Mandatory)
+
+Every AI agent operating in this repository **MUST read and strictly respect `.aiignore`**.
+- Never read, index, summarize, modify, stage, or reference any excluded path (including `.vs/`, `bin/`, `obj/`, `.venv/`, `packages/`, secrets/certificates/keystores, logs, dumps, cached previews, or user media/sidecar files).
+
+## Mandatory Rigid Agent Workflow
+
+```text
+project-owner (2-3 phase interview + user approval)
+  -> git-manager (create feature/modification branch from master)
+  -> programmer <-> code-verificator (max 3 iterations)
+  -> qa-engineer (max 3 QA repair cycles via programmer -> code-verificator)
+  -> scribe (CHANGELOG & docs sync)
+  -> git-manager (commit & push branch to GitHub -> STOP & WAIT for user)
+  -> [USER MANUAL CHECK + EXPLICIT MERGE REQUEST]
+  -> git-manager (merge branch into master)
+```
+
+### Mandatory Gates, Loop Caps & Git Protection Rules
+
+1. **`project-owner` 2-3 phase discovery & approval gate:** For every new feature or modification request, `project-owner` MUST perform an initial analysis, share its own domain observations/insights, and interview the requester across **2 to 3 structured phases** to clarify details, edge cases, and trade-offs. Only after the context is refined and the user **explicitly approves** the proposed solution may the workflow proceed to `git-manager` and `programmer`.
+2. **Branch-per-change & protected `master` rule:** No feature or modification may ever be developed directly on `master`. Before `programmer` writes any code, `git-manager` MUST create and switch to a dedicated branch (e.g., `feature/<slug>`, `fix/<slug>`, or `refactor/<slug>`).
+3. **`programmer` <-> `code-verificator` loop (Max 3 iterations):** `code-verificator` may return code to `programmer` at most **3 times**. If quality, architectural, readability, or input-validation issues remain after the 3rd repair iteration, STOP execution and escalate to the user with a structured non-conformance report.
+4. **`qa-engineer` defect loop (Max 3 QA repair cycles):** When `qa-engineer` finds defects, it records them in `bugs.md` and returns the task to `programmer`. Every fix from `programmer` MUST pass through `code-verificator` again before `qa-engineer` retests. After at most **3 failed QA repair cycles**, STOP execution and escalate to the user with the `bugs.md` report and fix history.
+5. **`scribe` gating:** `scribe` runs ONLY after `qa-engineer` verifies that all tests pass, updating documentation on the active feature branch.
+6. **Explicit-user-only merge gate (HARD RULE):** After `scribe` completes, `git-manager` commits and pushes the feature branch to GitHub and STOPS. Merging any branch into `master` is **STRICTLY FORBIDDEN** unless the user has verified the feature and **explicitly instructs** `git-manager` to merge into `master`.
+
+## Agent Roster Index
+
+| Agent | Definition File | Primary Role | Trigger Point |
+|---|---|---|---|
+| `project-owner` | [project-owner.md](.agents/project-owner.md) | Video post-production, VEGAS Pro 19 & local AI domain expert; requirements gatekeeper | First step of every new feature or change request |
+| `git-manager` | [git-manager.md](.agents/git-manager.md) | Git/GitHub branching, hygiene & protected `master` gatekeeper | After `project-owner` sign-off (Checkpoint 1), after `scribe` (Checkpoint 2), and exclusively on explicit user merge request (Checkpoint 3) |
+| `programmer` | [programmer.md](.agents/programmer.md) | C# / .NET 10 / WPF / MVVM & local integration implementer | After `git-manager` creates/switches to the feature branch, or when fixing review/QA findings |
+| `code-verificator` | [code-verificator.md](.agents/code-verificator.md) | Architecture, code readability, comments & input-resilience reviewer | After every `programmer` implementation or QA defect fix |
+| `qa-engineer` | [qa-engineer.md](.agents/qa-engineer.md) | Adversarial manual & exploratory QA for Windows desktop, media & VEGAS export | After `code-verificator` approves |
+| `scribe` | [scribe.md](.agents/scribe.md) | `CHANGELOG.md`, `README.md` & `AGENTS.md` synchronizer | Exclusively after `qa-engineer` verifies all tests pass |
