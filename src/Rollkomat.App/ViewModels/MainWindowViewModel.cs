@@ -6,7 +6,9 @@ using Rollkomat.App.Services;
 using Rollkomat.Core.Ai;
 using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
+using Rollkomat.Core.Domain.Export;
 using Rollkomat.Core.Domain.Scanning;
+using Rollkomat.Core.Export;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
 using Rollkomat.Core.Validation;
@@ -26,8 +28,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly ILocalAiClient _aiClient;
     private readonly VideoScannerOrchestrator _scannerOrchestrator;
     private readonly IExistingSidecarDialogService _existingSidecarDialogService;
+    private readonly AafTimelineExporter _aafTimelineExporter;
 
     private readonly AsyncRelayCommand _testConnectionCommand;
+    private readonly AsyncRelayCommand _checkAafEnvironmentCommand;
     private readonly RelayCommand _saveAiSettingsCommand;
     private readonly RelayCommand _clearBearerTokenCommand;
     private readonly RelayCommand _resetFrameMasterPromptCommand;
@@ -50,7 +54,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private string _clipSummaryMasterPrompt;
     private string _reelAssemblyMasterPrompt;
     private bool _isTestingConnection;
+    private bool _isCheckingAaf;
     private string _settingsStatusText = "Configure your LM Studio URL, preferred Module 1 / Module 2 models, optional Bearer Token, and Master Prompts.";
+    private string _aafEnvironmentStatusText = "Click 'Check Python / pyaaf2' to verify local binary AAF export readiness.";
 
     // --- Module 1 Video Scanner ---
     private string _scanFolderPath = string.Empty;
@@ -78,6 +84,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         ReelAssemblyOrchestrator reelAssemblyOrchestrator,
         IPreviewRenderService previewRenderService,
         ReelProjectStore reelProjectStore,
+        TimelineExportValidator timelineExportValidator,
+        TimelineExportOrchestrator timelineExportOrchestrator,
+        AafTimelineExporter aafTimelineExporter,
         IModule2DialogService module2DialogService)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -88,6 +97,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _aiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
         _scannerOrchestrator = scannerOrchestrator ?? throw new ArgumentNullException(nameof(scannerOrchestrator));
         _existingSidecarDialogService = existingSidecarDialogService ?? throw new ArgumentNullException(nameof(existingSidecarDialogService));
+        _aafTimelineExporter = aafTimelineExporter ?? throw new ArgumentNullException(nameof(aafTimelineExporter));
 
         LocalAiUserSettings loadedAi = _aiSettingsStore.Load(settings);
         _localAiBaseUrl = loadedAi.BaseUrl;
@@ -106,7 +116,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             appSettings: settings,
             getCurrentAiSettings: BuildCurrentAiSettings,
             getModule1ScanDefaults: BuildCurrentModule1ScanDefaults,
-            isExternalBusy: () => IsScanning || IsTestingConnection,
+            isExternalBusy: () => IsScanning || IsTestingConnection || IsCheckingAaf,
             projectValidator: reelProjectValidator,
             aiSettingsValidator: aiSettingsValidator,
             workspaceLoader: workspaceAssetLoader,
@@ -115,6 +125,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             previewRenderService: previewRenderService,
             projectStore: reelProjectStore,
             scannerOrchestrator: scannerOrchestrator,
+            exportValidator: timelineExportValidator,
+            exportOrchestrator: timelineExportOrchestrator,
             dialogService: module2DialogService);
 
         ReelBuilder.BusyStateChanged += OnReelBuilderBusyChanged;
@@ -123,6 +135,11 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             TestConnectionAndLoadModelsAsync,
             canExecute: () => !IsAnyOperationBusy,
             onException: ex => SettingsStatusText = $"Connection test failed: {ex.Message}");
+
+        _checkAafEnvironmentCommand = new AsyncRelayCommand(
+            CheckAafEnvironmentAsync,
+            canExecute: () => !IsAnyOperationBusy,
+            onException: ex => AafEnvironmentStatusText = $"AAF check failed: {ex.Message}");
 
         _saveAiSettingsCommand = new RelayCommand(SaveAiSettings, canExecute: () => !IsAnyOperationBusy);
         _clearBearerTokenCommand = new RelayCommand(ClearBearerToken, canExecute: () => !IsAnyOperationBusy);
@@ -181,7 +198,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<SamplingPreset> AvailableSamplingPresets { get; } =
         Enum.GetValues<SamplingPreset>();
 
-    private bool IsAnyOperationBusy => IsScanning || IsTestingConnection || ReelBuilder.IsBusy;
+    private bool IsAnyOperationBusy => IsScanning || IsTestingConnection || IsCheckingAaf || ReelBuilder.IsBusy;
 
     // =========================================================================
     // LM Studio Settings & Master Prompts Properties
@@ -293,13 +310,32 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool IsCheckingAaf
+    {
+        get => _isCheckingAaf;
+        private set
+        {
+            if (SetProperty(ref _isCheckingAaf, value))
+            {
+                RefreshGlobalCommands();
+            }
+        }
+    }
+
     public string SettingsStatusText
     {
         get => _settingsStatusText;
         private set => SetProperty(ref _settingsStatusText, value);
     }
 
+    public string AafEnvironmentStatusText
+    {
+        get => _aafEnvironmentStatusText;
+        private set => SetProperty(ref _aafEnvironmentStatusText, value);
+    }
+
     public ICommand TestConnectionCommand => _testConnectionCommand;
+    public ICommand CheckAafEnvironmentCommand => _checkAafEnvironmentCommand;
     public ICommand SaveAiSettingsCommand => _saveAiSettingsCommand;
     public ICommand ClearBearerTokenCommand => _clearBearerTokenCommand;
     public ICommand ResetFrameMasterPromptCommand => _resetFrameMasterPromptCommand;
@@ -537,6 +573,28 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task CheckAafEnvironmentAsync()
+    {
+        IsCheckingAaf = true;
+        AafEnvironmentStatusText = "Checking local Python runtime and pyaaf2 via tools/aaf_bridge.py --check...";
+        try
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            AafEnvironmentCheckResult result = await Task.Run(
+                () => _aafTimelineExporter.CheckEnvironmentAsync(timeoutCts.Token),
+                CancellationToken.None);
+            AafEnvironmentStatusText = result.Message;
+        }
+        catch (OperationCanceledException)
+        {
+            AafEnvironmentStatusText = "Python / pyaaf2 environment check timed out after 20 seconds.";
+        }
+        finally
+        {
+            IsCheckingAaf = false;
+        }
+    }
+
     private void SaveAiSettings()
     {
         LocalAiUserSettings candidate = BuildCurrentAiSettings();
@@ -760,6 +818,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _startScanCommand.RaiseCanExecuteChanged();
         _cancelScanCommand.RaiseCanExecuteChanged();
         _testConnectionCommand.RaiseCanExecuteChanged();
+        _checkAafEnvironmentCommand.RaiseCanExecuteChanged();
         _saveAiSettingsCommand.RaiseCanExecuteChanged();
         _clearBearerTokenCommand.RaiseCanExecuteChanged();
         _resetFrameMasterPromptCommand.RaiseCanExecuteChanged();
