@@ -1,15 +1,21 @@
 using System.Windows;
+using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
 using Rollkomat.App.ViewModels;
 
 namespace Rollkomat.App.Views;
 
 /// <summary>
-/// Main application window for Rollkomat. Bridges WPF PasswordBox input securely to MainWindowViewModel.
+/// Main application window for Rollkomat. Bridges WPF PasswordBox, Windows Explorer Drag &amp; Drop,
+/// and MediaElement preview playback cleanly to <see cref="MainWindowViewModel"/>.
 /// </summary>
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
+    private readonly DispatcherTimer _previewTimer;
     private bool _isSynchronizingPasswordBox;
+    private bool _isUpdatingSeekSlider;
+    private bool _isUserDraggingSeekSlider;
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -32,7 +38,16 @@ public partial class MainWindow : Window
             }
         }
 
+        _previewTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(200)
+        };
+        _previewTimer.Tick += OnPreviewTimerTick;
+
         _viewModel.BearerTokenCleared += OnBearerTokenCleared;
+        _viewModel.ReelBuilder.PreviewMediaCleared += OnPreviewMediaCleared;
+        _viewModel.ReelBuilder.PreviewMediaReady += OnPreviewMediaReady;
+        _viewModel.ReelBuilder.SeekPreviewRequested += OnSeekPreviewRequested;
         Closed += OnWindowClosed;
     }
 
@@ -59,9 +74,234 @@ public partial class MainWindow : Window
         }
     }
 
+    // =========================================================================
+    // Module 2 Workspace Drag & Drop (Windows Explorer -> Workspace)
+    // =========================================================================
+
+    private void OnWorkspacePreviewDragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && _viewModel.ReelBuilder.IsNotBusy)
+        {
+            e.Effects = DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+
+        e.Handled = true;
+    }
+
+    private async void OnWorkspaceDrop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] droppedPaths && droppedPaths.Length > 0)
+        {
+            e.Handled = true;
+            try
+            {
+                await _viewModel.ReelBuilder.ImportPathsAsync(droppedPaths);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Could not import dropped items: {ex.Message}", "Drag & Drop Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Module 2 In-App MediaElement Preview Controls
+    // =========================================================================
+
+    private void OnPreviewMediaCleared(object? sender, EventArgs e)
+    {
+        _previewTimer.Stop();
+        PreviewPlayer.Stop();
+        PreviewPlayer.Close();
+        PreviewPlayer.Source = null;
+
+        _isUpdatingSeekSlider = true;
+        try
+        {
+            PreviewSeekSlider.Value = 0;
+            PreviewSeekSlider.Maximum = 100;
+            PreviewTimeLabel.Text = "00:00.0 / 00:00.0";
+        }
+        finally
+        {
+            _isUpdatingSeekSlider = false;
+        }
+    }
+
+    private void OnPreviewMediaReady(object? sender, string videoFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(videoFilePath))
+        {
+            return;
+        }
+
+        PreviewPlayer.Source = new Uri(videoFilePath, UriKind.Absolute);
+        PreviewPlayer.Position = TimeSpan.Zero;
+        PreviewPlayer.Play();
+        _previewTimer.Start();
+    }
+
+    private void OnSeekPreviewRequested(object? sender, double targetSeconds)
+    {
+        if (PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        double clamped = Math.Max(0.0, targetSeconds);
+        if (PreviewPlayer.NaturalDuration.HasTimeSpan)
+        {
+            clamped = Math.Min(clamped, PreviewPlayer.NaturalDuration.TimeSpan.TotalSeconds);
+        }
+
+        PreviewPlayer.Position = TimeSpan.FromSeconds(clamped);
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void OnPreviewMediaOpened(object sender, RoutedEventArgs e)
+    {
+        if (PreviewPlayer.NaturalDuration.HasTimeSpan)
+        {
+            _isUpdatingSeekSlider = true;
+            try
+            {
+                PreviewSeekSlider.Maximum = Math.Max(0.1, PreviewPlayer.NaturalDuration.TimeSpan.TotalSeconds);
+                PreviewSeekSlider.Value = PreviewPlayer.Position.TotalSeconds;
+            }
+            finally
+            {
+                _isUpdatingSeekSlider = false;
+            }
+        }
+
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void OnPreviewMediaEnded(object sender, RoutedEventArgs e)
+    {
+        _previewTimer.Stop();
+        PreviewPlayer.Pause();
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void OnPreviewPlayClick(object sender, RoutedEventArgs e)
+    {
+        if (PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        PreviewPlayer.Play();
+        _previewTimer.Start();
+    }
+
+    private void OnPreviewPauseClick(object sender, RoutedEventArgs e)
+    {
+        if (PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        PreviewPlayer.Pause();
+        _previewTimer.Stop();
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void OnPreviewStopClick(object sender, RoutedEventArgs e)
+    {
+        if (PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        PreviewPlayer.Stop();
+        PreviewPlayer.Position = TimeSpan.Zero;
+        _previewTimer.Stop();
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void OnPreviewSliderDragStarted(object sender, DragStartedEventArgs e) =>
+        _isUserDraggingSeekSlider = true;
+
+    private void OnPreviewSliderDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        _isUserDraggingSeekSlider = false;
+        if (PreviewPlayer.Source is not null)
+        {
+            PreviewPlayer.Position = TimeSpan.FromSeconds(Math.Max(0.0, PreviewSeekSlider.Value));
+            UpdatePreviewTimeDisplay();
+        }
+    }
+
+    private void OnPreviewSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isUpdatingSeekSlider || _isUserDraggingSeekSlider || PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        // Allow direct click-to-seek on the slider track without dragging.
+        if (Math.Abs(PreviewPlayer.Position.TotalSeconds - e.NewValue) > 0.35)
+        {
+            PreviewPlayer.Position = TimeSpan.FromSeconds(Math.Max(0.0, e.NewValue));
+            UpdatePreviewTimeDisplay();
+        }
+    }
+
+    private void OnPreviewTimerTick(object? sender, EventArgs e)
+    {
+        if (_isUserDraggingSeekSlider || PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        UpdatePreviewTimeDisplay();
+    }
+
+    private void UpdatePreviewTimeDisplay()
+    {
+        double current = PreviewPlayer.Position.TotalSeconds;
+        double total = PreviewPlayer.NaturalDuration.HasTimeSpan
+            ? PreviewPlayer.NaturalDuration.TimeSpan.TotalSeconds
+            : PreviewSeekSlider.Maximum;
+
+        _isUpdatingSeekSlider = true;
+        try
+        {
+            PreviewSeekSlider.Value = Math.Clamp(current, 0.0, Math.Max(0.1, total));
+        }
+        finally
+        {
+            _isUpdatingSeekSlider = false;
+        }
+
+        PreviewTimeLabel.Text =
+            $"{TimelineSlotItemViewModel.FormatShortTime(current)} / {TimelineSlotItemViewModel.FormatShortTime(total)}";
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _previewTimer.Stop();
+        _previewTimer.Tick -= OnPreviewTimerTick;
+
         _viewModel.BearerTokenCleared -= OnBearerTokenCleared;
+        _viewModel.ReelBuilder.PreviewMediaCleared -= OnPreviewMediaCleared;
+        _viewModel.ReelBuilder.PreviewMediaReady -= OnPreviewMediaReady;
+        _viewModel.ReelBuilder.SeekPreviewRequested -= OnSeekPreviewRequested;
+
+        PreviewPlayer.Stop();
+        PreviewPlayer.Close();
+        PreviewPlayer.Source = null;
+
         _viewModel.Dispose();
     }
 }

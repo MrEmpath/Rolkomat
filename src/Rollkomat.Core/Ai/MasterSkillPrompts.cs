@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text;
+using Rollkomat.Core.Domain.Assembly;
 using Rollkomat.Core.Domain.Scanning;
 
 namespace Rollkomat.Core.Ai;
 
 /// <summary>
 /// Built-in Master Skill system prompts enforcing English-only descriptions and strict uniform JSON
-/// independent of the user's input prompt language or phrasing.
+/// independent of the user's input prompt language or phrasing. Users may customize these prompts
+/// in LM Studio Settings and restore these defaults at any time.
 /// </summary>
 public static class MasterSkillPrompts
 {
@@ -37,6 +39,32 @@ public static class MasterSkillPrompts
              "clip_summary": "2-3 concise English sentences summarizing the overall visual content of the clip.",
              "overall_editor_notes": "Concise English guidance for the assembly agent (best usable moments, pacing suitability, lighting/mood, or flaws to avoid).",
              "tags": ["3 to 8 concise lowercase English tags"]
+           }
+        """;
+
+    public const string ReelAssemblySystemPrompt =
+        """
+        You are a senior short-form video editor assembling a beat-aware reel timeline for VEGAS Pro 19 from pre-logged clip metadata and optional still images.
+        CRITICAL RULES:
+        1. Return ONLY a single valid JSON object with NO markdown fences, NO explanations outside JSON, and NO extra top-level keys.
+        2. Use ONLY the exact short asset_id values provided in the asset catalog (for example, "C01", "C02", "IMG01"). Never invent filenames or paths.
+        3. For every video slot, ensure 0 <= source_in_seconds < source_out_seconds <= the clip's duration_seconds, selecting the sharpest and most relevant moment matching the user's editorial prompt.
+        4. For still image assets ("IMG*"), set source_in_seconds to 0 and source_out_seconds to the requested slot duration.
+        5. Strictly respect every MUST_INCLUDE asset, still placement hints (Start / End), locked slots (never alter locked slots), and the minimum clip repeat gap in seconds before reusing the same video clip.
+        6. When reusing a long video clip after the minimum repeat gap, pick a different non-overlapping time range inside that clip whenever possible.
+        7. Write concise English rationale strings explaining why each shot fits the prompt and rhythm.
+        8. Required JSON structure:
+           {
+             "slots": [
+               {
+                 "slot_index": 1,
+                 "asset_id": "C01",
+                 "duration_beats": 4,
+                 "source_in_seconds": 1.2,
+                 "source_out_seconds": 3.2,
+                 "rationale": "Concise English editing rationale for this shot."
+               }
+             ]
            }
         """;
 
@@ -137,5 +165,94 @@ public static class MasterSkillPrompts
 
         sb.AppendLine("Return ONLY the required JSON summary object in English.");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Builds the Module 2 reel assembly user prompt combining rhythmic parameters, slot blueprint,
+    /// locked context (if regenerating), and the compact token-budgeted media catalog.
+    /// </summary>
+    public static string BuildReelAssemblyUserMessage(
+        ReelAssemblyRequest request,
+        double effectiveBpm,
+        string slotPlanSummary,
+        string compactCatalogText,
+        string? lockedSlotsContext = null)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("=== REEL PROJECT PARAMETERS ===");
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "Project: {0} | Target Duration: {1:0.##}s | Orientation: {2} | FPS: {3}",
+            request.ProjectName.Trim(),
+            request.TargetDurationSeconds,
+            request.Orientation,
+            ReelFormatCatalog.GetFrameRateDisplayName(request.FrameRate)));
+
+        double beatDuration = 60.0 / effectiveBpm;
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "BPM: {0:0.##} (1 beat = {1:0.###}s) | Beat Offset: {2:0.###}s | Cut Cadence: {3}",
+            effectiveBpm,
+            beatDuration,
+            request.BeatOffsetSeconds,
+            ReelFormatCatalog.GetCadenceDisplayName(request.CutCadence)));
+
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "Minimum Clip Repeat Gap: {0:0.##}s (if > 0, never reuse the same clip in back-to-back slots or within this gap)",
+            request.MinRepeatGapSeconds));
+
+        sb.AppendLine();
+        sb.AppendLine("=== EDITORIAL PROMPT ===");
+        sb.AppendLine(request.AssemblyPrompt.Trim());
+
+        sb.AppendLine();
+        sb.AppendLine("=== SLOT PLAN ===");
+        sb.AppendLine(slotPlanSummary);
+
+        if (!string.IsNullOrWhiteSpace(lockedSlotsContext))
+        {
+            sb.AppendLine();
+            sb.AppendLine("=== LOCKED SLOTS (IMMUTABLE CONTEXT - DO NOT MODIFY) ===");
+            sb.AppendLine(lockedSlotsContext);
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("=== AVAILABLE ASSET CATALOG ===");
+        sb.AppendLine(compactCatalogText);
+
+        sb.AppendLine();
+        sb.AppendLine("Return ONLY the strict JSON object with the \"slots\" array.");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Builds the 1-shot JSON repair prompt when Module 2's Text LLM returns malformed JSON.
+    /// </summary>
+    public static string BuildReelAssemblyJsonRepairMessage(
+        string originalUserMessage,
+        string previousMalformedResponse,
+        string validationError)
+    {
+        string truncatedPrevious = previousMalformedResponse.Length > 600
+            ? previousMalformedResponse[..600] + "..."
+            : previousMalformedResponse;
+
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            """
+            Your previous timeline JSON response was invalid.
+            Validation error: {0}
+            Previous output snippet: {1}
+
+            Fix the output and return ONLY a single raw valid JSON object matching:
+            {{ "slots": [ {{ "slot_index": 1, "asset_id": "C01", "duration_beats": 4, "source_in_seconds": 0.0, "source_out_seconds": 2.0, "rationale": "..." }} ] }}
+
+            Original task context:
+            {2}
+            """,
+            validationError,
+            truncatedPrevious,
+            originalUserMessage);
     }
 }

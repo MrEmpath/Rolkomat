@@ -3,19 +3,24 @@ using Rollkomat.Core.Configuration;
 namespace Rollkomat.Core.Validation;
 
 /// <summary>
-/// Defensive validator for LM Studio / OpenAI-compatible local AI connection settings.
-/// Guards against malformed URLs, non-HTTP schemes, and HTTP header injection via control characters in tokens.
+/// Defensive validator for LM Studio / OpenAI-compatible local AI connection settings,
+/// preferred per-module model IDs, and optional custom Master Skill prompts.
+/// Guards against malformed URLs, non-HTTP schemes, and HTTP header injection via control or non-ASCII characters in tokens.
 /// </summary>
 public sealed class LocalAiSettingsValidator
 {
     public const int MaxBaseUrlLength = 512;
     public const int MaxModelIdLength = 256;
     public const int MaxBearerTokenLength = 2048;
+    public const int MaxMasterPromptLength = 16000;
 
     /// <summary>
-    /// Validates connection settings. Set <paramref name="requireModelId"/> to true before running a scan.
+    /// Validates connection settings, preferred model IDs, and custom master prompts.
     /// </summary>
-    public ValidationResult Validate(LocalAiUserSettings? settings, bool requireModelId = false)
+    public ValidationResult Validate(
+        LocalAiUserSettings? settings,
+        bool requireModelId = false,
+        bool requireModule2ModelId = false)
     {
         if (settings is null)
         {
@@ -26,7 +31,17 @@ public sealed class LocalAiSettingsValidator
 
         ValidateBaseUrl(settings.BaseUrl, errors);
         ValidateBearerToken(settings.ApiBearerToken, errors);
-        ValidateModelId(settings.ModelId, requireModelId, errors);
+        ValidateModelId(settings.ModelId, requireModelId, "Module 1 Vision model", errors);
+        ValidateModelId(settings.Module2ModelId, false, "Module 2 Assembly model", errors);
+
+        if (requireModule2ModelId && string.IsNullOrWhiteSpace(settings.EffectiveModule2ModelId))
+        {
+            errors.Add("A Module 2 Assembly model (or Module 1 fallback model) must be selected in LM Studio Settings.");
+        }
+
+        ValidateOptionalMasterPrompt(settings.FrameAnalysisMasterPrompt, "Module 1 Frame Analysis master prompt", errors);
+        ValidateOptionalMasterPrompt(settings.ClipSummaryMasterPrompt, "Module 1 Clip Summary master prompt", errors);
+        ValidateOptionalMasterPrompt(settings.ReelAssemblyMasterPrompt, "Module 2 Reel Assembly master prompt", errors);
 
         return errors.Count == 0
             ? ValidationResult.Success()
@@ -82,24 +97,24 @@ public sealed class LocalAiSettingsValidator
             errors.Add($"API Bearer Token must not exceed {MaxBearerTokenLength} characters.");
         }
 
-        // Reject CR, LF, NUL, and whitespace inside the Bearer token to prevent HTTP header injection.
+        // Restrict Bearer tokens to visible ASCII (0x21..0x7E) to prevent HTTP header injection and non-ASCII encoding failures.
         foreach (char ch in trimmed)
         {
-            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            if (ch < 0x21 || ch > 0x7E)
             {
-                errors.Add("API Bearer Token must not contain spaces or control characters.");
+                errors.Add("API Bearer Token must contain only visible ASCII characters (no spaces, control characters, or non-ASCII symbols).");
                 return;
             }
         }
     }
 
-    private static void ValidateModelId(string? modelId, bool requireModelId, List<string> errors)
+    private static void ValidateModelId(string? modelId, bool isRequired, string label, List<string> errors)
     {
         if (string.IsNullOrWhiteSpace(modelId))
         {
-            if (requireModelId)
+            if (isRequired)
             {
-                errors.Add("A Vision model must be selected in LM Studio Settings before scanning.");
+                errors.Add($"{label} must be selected in LM Studio Settings before running.");
             }
 
             return;
@@ -108,12 +123,35 @@ public sealed class LocalAiSettingsValidator
         string trimmed = modelId.Trim();
         if (trimmed.Length > MaxModelIdLength)
         {
-            errors.Add($"Model ID must not exceed {MaxModelIdLength} characters.");
+            errors.Add($"{label} ID must not exceed {MaxModelIdLength} characters.");
         }
 
         if (ContainsControlCharacters(trimmed))
         {
-            errors.Add("Model ID contains invalid control characters.");
+            errors.Add($"{label} ID contains invalid control characters.");
+        }
+    }
+
+    private static void ValidateOptionalMasterPrompt(string? prompt, string label, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            return;
+        }
+
+        string trimmed = prompt.Trim();
+        if (trimmed.Length > MaxMasterPromptLength)
+        {
+            errors.Add($"{label} must not exceed {MaxMasterPromptLength} characters.");
+        }
+
+        foreach (char ch in trimmed)
+        {
+            if (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t'))
+            {
+                errors.Add($"{label} contains disallowed control characters.");
+                return;
+            }
         }
     }
 

@@ -8,6 +8,8 @@ namespace Rollkomat.Core.Ai;
 
 /// <summary>
 /// OpenAI-compatible HTTP client for LM Studio and compatible local inference servers.
+/// Supports LM Studio native model lifecycle endpoints (/api/v1/models, /api/v1/models/load, /api/v1/models/unload)
+/// for automatic VRAM-safe model switching alongside standard OpenAI /v1/chat/completions requests.
 /// Attaches an Authorization: Bearer header per request only when an API token is configured.
 /// </summary>
 public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
@@ -26,51 +28,49 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        Uri endpoint = BuildEndpointUri(settings.BaseUrl, "models");
-        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        ApplyOptionalBearerToken(request, settings.ApiBearerToken);
-
         try
         {
-            using HttpResponseMessage response = await _httpClient.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
-
-            string body = await response.Content.ReadAsStringAsync(cancellationToken);
-
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            // Prefer LM Studio native /api/v1/models so both loaded and downloaded-but-unloaded models appear.
+            NativeModelsQueryResult nativeQuery = await QueryNativeModelsAsync(settings, cancellationToken);
+            if (nativeQuery.IsAuthenticationFailure)
             {
                 return new LocalAiConnectionResult(
                     IsSuccess: false,
                     Models: Array.Empty<string>(),
-                    Message: $"Authentication failed ({(int)response.StatusCode} {response.StatusCode}). Check your LM Studio API Bearer Token.",
-                    StatusCode: (int)response.StatusCode);
+                    Message: $"Authentication failed ({nativeQuery.StatusCode}). Check your LM Studio API Bearer Token.",
+                    StatusCode: nativeQuery.StatusCode);
             }
 
-            if (!response.IsSuccessStatusCode)
+            if (nativeQuery.IsSupported && nativeQuery.IsSuccess)
             {
+                IReadOnlyList<string> modelIds = nativeQuery.Models.Select(m => m.Id).ToArray();
+                int loadedCount = nativeQuery.Models.Count(m => m.IsLoaded);
+                string message = modelIds.Count > 0
+                    ? $"Connected to LM Studio. Found {modelIds.Count} local model(s) ({loadedCount} currently loaded; auto model switching enabled)."
+                    : "Connected to LM Studio, but no local models are installed yet.";
+
                 return new LocalAiConnectionResult(
-                    IsSuccess: false,
-                    Models: Array.Empty<string>(),
-                    Message: $"Server returned HTTP {(int)response.StatusCode}: {Truncate(body, 200)}",
-                    StatusCode: (int)response.StatusCode);
+                    IsSuccess: true,
+                    Models: modelIds,
+                    Message: message,
+                    StatusCode: nativeQuery.StatusCode,
+                    DetailedModels: nativeQuery.Models,
+                    SupportsNativeModelManagement: true);
             }
 
-            IReadOnlyList<string> models = ParseModelList(body);
-            string message = models.Count > 0
-                ? $"Connected successfully. Found {models.Count} model(s)."
-                : "Connected successfully, but no models are currently reported by /v1/models. Load a Vision model in LM Studio.";
-
-            return new LocalAiConnectionResult(
-                IsSuccess: true,
-                Models: models,
-                Message: message,
-                StatusCode: (int)response.StatusCode);
+            // Fall back to standard OpenAI /v1/models for older LM Studio versions or alternative servers (Ollama, llama.cpp).
+            return await QueryOpenAiModelsAsync(settings, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {
-            throw;
+            return new LocalAiConnectionResult(
+                IsSuccess: false,
+                Models: Array.Empty<string>(),
+                Message: $"Connection to local AI server at '{settings.BaseUrl}' timed out.");
         }
         catch (HttpRequestException ex)
         {
@@ -89,12 +89,251 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     }
 
     /// <inheritdoc />
+    public async Task<ModelGuardResult> EnsurePreferredModelLoadedAsync(
+        LocalAiUserSettings settings,
+        string preferredModelId,
+        IProgress<string>? statusProgress,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        string targetModel = preferredModelId?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(targetModel))
+        {
+            return new ModelGuardResult(
+                IsReady: false,
+                ActiveModelId: string.Empty,
+                SwitchedModels: false,
+                UnloadedInstanceIds: Array.Empty<string>(),
+                Message: "No preferred model ID is configured in LM Studio Settings for this module.");
+        }
+
+        statusProgress?.Report($"Model Guard: checking whether '{targetModel}' is loaded in LM Studio...");
+
+        var unloaded = new List<string>();
+        try
+        {
+            NativeModelsQueryResult nativeQuery = await QueryNativeModelsAsync(settings, cancellationToken);
+
+            if (nativeQuery.IsAuthenticationFailure)
+            {
+                throw new LocalAiAuthenticationException(
+                    $"LM Studio rejected authentication ({nativeQuery.StatusCode}). Verify your API Bearer Token in Settings.",
+                    nativeQuery.StatusCode ?? 401);
+            }
+
+            // If native /api/v1/models is unavailable, check standard /v1/models so compatible servers still validate the active model.
+            if (!nativeQuery.IsSupported)
+            {
+                LocalAiConnectionResult openAiResult = await QueryOpenAiModelsAsync(settings, cancellationToken);
+                if (!openAiResult.IsSuccess)
+                {
+                    return new ModelGuardResult(
+                        IsReady: false,
+                        ActiveModelId: string.Empty,
+                        SwitchedModels: false,
+                        UnloadedInstanceIds: Array.Empty<string>(),
+                        Message: openAiResult.Message);
+                }
+
+                string? matchedOpenAi = openAiResult.Models.FirstOrDefault(
+                    m => string.Equals(m, targetModel, StringComparison.OrdinalIgnoreCase));
+
+                if (matchedOpenAi is not null)
+                {
+                    return new ModelGuardResult(
+                        IsReady: true,
+                        ActiveModelId: matchedOpenAi,
+                        SwitchedModels: false,
+                        UnloadedInstanceIds: Array.Empty<string>(),
+                        Message: $"Model '{matchedOpenAi}' is available on server (native LM Studio load/unload API not exposed).");
+                }
+
+                return new ModelGuardResult(
+                    IsReady: false,
+                    ActiveModelId: string.Empty,
+                    SwitchedModels: false,
+                    UnloadedInstanceIds: Array.Empty<string>(),
+                    Message: $"Preferred model '{targetModel}' is not currently loaded, and this server does not expose LM Studio's /api/v1/models/load endpoint. Load '{targetModel}' manually.");
+            }
+
+            if (!nativeQuery.IsSuccess)
+            {
+                return new ModelGuardResult(
+                    IsReady: false,
+                    ActiveModelId: string.Empty,
+                    SwitchedModels: false,
+                    UnloadedInstanceIds: Array.Empty<string>(),
+                    Message: $"LM Studio /api/v1/models returned HTTP {nativeQuery.StatusCode}: {nativeQuery.ErrorDetail}");
+            }
+
+            LocalAiModelInfo? preferredEntry = FindMatchingModel(nativeQuery.Models, targetModel);
+            if (preferredEntry is null)
+            {
+                return new ModelGuardResult(
+                    IsReady: false,
+                    ActiveModelId: string.Empty,
+                    SwitchedModels: false,
+                    UnloadedInstanceIds: Array.Empty<string>(),
+                    Message: $"Preferred model '{targetModel}' was not found in LM Studio. Click 'Test Connection & Load Models' in Settings to pick an installed model.");
+            }
+
+            var conflictingInstances = new List<string>();
+            foreach (LocalAiModelInfo model in nativeQuery.Models)
+            {
+                if (string.Equals(model.Id, preferredEntry.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreach (string instanceId in model.LoadedInstanceIds)
+                {
+                    if (!string.IsNullOrWhiteSpace(instanceId) &&
+                        !conflictingInstances.Contains(instanceId, StringComparer.OrdinalIgnoreCase))
+                    {
+                        conflictingInstances.Add(instanceId);
+                    }
+                }
+            }
+
+            // Fast path: preferred model is already loaded and no other model is holding GPU VRAM.
+            if (preferredEntry.IsLoaded && conflictingInstances.Count == 0)
+            {
+                string activeInstance = preferredEntry.LoadedInstanceIds.FirstOrDefault() ?? preferredEntry.Id;
+                string readyMsg = $"Model Guard: preferred model '{activeInstance}' is already loaded in LM Studio.";
+                statusProgress?.Report(readyMsg);
+                return new ModelGuardResult(
+                    IsReady: true,
+                    ActiveModelId: activeInstance,
+                    SwitchedModels: false,
+                    UnloadedInstanceIds: Array.Empty<string>(),
+                    Message: readyMsg);
+            }
+
+            // Unload conflicting model instances first to protect consumer GPUs (for example, RTX 3060 12 GB VRAM).
+            foreach (string instanceId in conflictingInstances)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                statusProgress?.Report($"Model Guard: unloading '{instanceId}' from LM Studio VRAM...");
+
+                (bool unloadOk, string unloadError, int? unloadStatus) = await UnloadModelInstanceAsync(
+                    settings,
+                    instanceId,
+                    cancellationToken);
+
+                if (unloadStatus is 401 or 403)
+                {
+                    throw new LocalAiAuthenticationException(
+                        $"LM Studio rejected authentication while unloading '{instanceId}' ({unloadStatus}).",
+                        unloadStatus.Value);
+                }
+
+                if (!unloadOk)
+                {
+                    return new ModelGuardResult(
+                        IsReady: false,
+                        ActiveModelId: string.Empty,
+                        SwitchedModels: unloaded.Count > 0,
+                        UnloadedInstanceIds: unloaded,
+                        Message: $"Failed to unload conflicting model instance '{instanceId}' from LM Studio: {unloadError}");
+                }
+
+                unloaded.Add(instanceId);
+            }
+
+            string loadedInstanceId = preferredEntry.LoadedInstanceIds.FirstOrDefault() ?? preferredEntry.Id;
+
+            // Load preferred model if not already resident in memory.
+            if (!preferredEntry.IsLoaded)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                statusProgress?.Report($"Model Guard: loading preferred model '{preferredEntry.Id}' into LM Studio...");
+
+                (bool loadOk, string? returnedInstanceId, string loadError, int? loadStatus) = await LoadModelAsync(
+                    settings,
+                    preferredEntry.Id,
+                    cancellationToken);
+
+                if (loadStatus is 401 or 403)
+                {
+                    throw new LocalAiAuthenticationException(
+                        $"LM Studio rejected authentication while loading '{preferredEntry.Id}' ({loadStatus}).",
+                        loadStatus.Value);
+                }
+
+                if (!loadOk)
+                {
+                    return new ModelGuardResult(
+                        IsReady: false,
+                        ActiveModelId: string.Empty,
+                        SwitchedModels: unloaded.Count > 0,
+                        UnloadedInstanceIds: unloaded,
+                        Message: $"Failed to load preferred model '{preferredEntry.Id}' in LM Studio: {loadError}");
+                }
+
+                if (!string.IsNullOrWhiteSpace(returnedInstanceId))
+                {
+                    loadedInstanceId = returnedInstanceId;
+                }
+            }
+
+            string switchedMessage = unloaded.Count > 0
+                ? $"Model Guard: unloaded {unloaded.Count} model(s) and loaded preferred model '{loadedInstanceId}'."
+                : $"Model Guard: loaded preferred model '{loadedInstanceId}' in LM Studio.";
+            statusProgress?.Report(switchedMessage);
+
+            return new ModelGuardResult(
+                IsReady: true,
+                ActiveModelId: loadedInstanceId,
+                SwitchedModels: true,
+                UnloadedInstanceIds: unloaded,
+                Message: switchedMessage);
+        }
+        catch (LocalAiAuthenticationException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new ModelGuardResult(
+                IsReady: false,
+                ActiveModelId: string.Empty,
+                SwitchedModels: unloaded.Count > 0,
+                UnloadedInstanceIds: unloaded,
+                Message: $"LM Studio timed out while checking or loading preferred model '{targetModel}'.");
+        }
+        catch (HttpRequestException ex)
+        {
+            return new ModelGuardResult(
+                IsReady: false,
+                ActiveModelId: string.Empty,
+                SwitchedModels: unloaded.Count > 0,
+                UnloadedInstanceIds: unloaded,
+                Message: $"Network error communicating with LM Studio at '{settings.BaseUrl}': {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            return new ModelGuardResult(
+                IsReady: false,
+                ActiveModelId: string.Empty,
+                SwitchedModels: unloaded.Count > 0,
+                UnloadedInstanceIds: unloaded,
+                Message: $"Unexpected Model Guard error while preparing '{targetModel}': {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<string> AnalyzeFrameRawAsync(
         LocalAiUserSettings settings,
         string systemPrompt,
         string userMessage,
         byte[] jpegImageBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(jpegImageBytes);
@@ -104,12 +343,16 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             throw new ArgumentException("JPEG image payload cannot be empty.", nameof(jpegImageBytes));
         }
 
+        string activeModel = !string.IsNullOrWhiteSpace(modelIdOverride)
+            ? modelIdOverride.Trim()
+            : settings.EffectiveModule1ModelId;
+
         string base64Image = Convert.ToBase64String(jpegImageBytes);
         string dataUrl = $"data:image/jpeg;base64,{base64Image}";
 
         object payload = new
         {
-            model = settings.ModelId.Trim(),
+            model = activeModel,
             temperature = 0.2,
             messages = new object[]
             {
@@ -142,13 +385,18 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         LocalAiUserSettings settings,
         string systemPrompt,
         string userMessage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
+        string activeModel = !string.IsNullOrWhiteSpace(modelIdOverride)
+            ? modelIdOverride.Trim()
+            : settings.EffectiveModule1ModelId;
+
         object payload = new
         {
-            model = settings.ModelId.Trim(),
+            model = activeModel,
             temperature = 0.2,
             messages = new object[]
             {
@@ -158,6 +406,189 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         };
 
         return await SendChatCompletionAsync(settings, payload, cancellationToken);
+    }
+
+    private async Task<NativeModelsQueryResult> QueryNativeModelsAsync(
+        LocalAiUserSettings settings,
+        CancellationToken cancellationToken)
+    {
+        Uri endpoint = BuildLmStudioNativeEndpointUri(settings.BaseUrl, "api/v1/models");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        ApplyOptionalBearerToken(request, settings.ApiBearerToken);
+
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            return new NativeModelsQueryResult(
+                IsSupported: true,
+                IsSuccess: false,
+                IsAuthenticationFailure: true,
+                StatusCode: (int)response.StatusCode,
+                Models: Array.Empty<LocalAiModelInfo>(),
+                ErrorDetail: Truncate(body, 200));
+        }
+
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
+        {
+            return new NativeModelsQueryResult(
+                IsSupported: false,
+                IsSuccess: false,
+                IsAuthenticationFailure: false,
+                StatusCode: (int)response.StatusCode,
+                Models: Array.Empty<LocalAiModelInfo>(),
+                ErrorDetail: string.Empty);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return new NativeModelsQueryResult(
+                IsSupported: true,
+                IsSuccess: false,
+                IsAuthenticationFailure: false,
+                StatusCode: (int)response.StatusCode,
+                Models: Array.Empty<LocalAiModelInfo>(),
+                ErrorDetail: Truncate(body, 200));
+        }
+
+        if (!TryParseNativeModelList(body, out IReadOnlyList<LocalAiModelInfo> parsedModels))
+        {
+            return new NativeModelsQueryResult(
+                IsSupported: false,
+                IsSuccess: false,
+                IsAuthenticationFailure: false,
+                StatusCode: (int)response.StatusCode,
+                Models: Array.Empty<LocalAiModelInfo>(),
+                ErrorDetail: "Unrecognized /api/v1/models JSON shape.");
+        }
+
+        return new NativeModelsQueryResult(
+            IsSupported: true,
+            IsSuccess: true,
+            IsAuthenticationFailure: false,
+            StatusCode: (int)response.StatusCode,
+            Models: parsedModels,
+            ErrorDetail: string.Empty);
+    }
+
+    private async Task<LocalAiConnectionResult> QueryOpenAiModelsAsync(
+        LocalAiUserSettings settings,
+        CancellationToken cancellationToken)
+    {
+        Uri endpoint = BuildEndpointUri(settings.BaseUrl, "models");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        ApplyOptionalBearerToken(request, settings.ApiBearerToken);
+
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            return new LocalAiConnectionResult(
+                IsSuccess: false,
+                Models: Array.Empty<string>(),
+                Message: $"Authentication failed ({(int)response.StatusCode} {response.StatusCode}). Check your LM Studio API Bearer Token.",
+                StatusCode: (int)response.StatusCode);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return new LocalAiConnectionResult(
+                IsSuccess: false,
+                Models: Array.Empty<string>(),
+                Message: $"Server returned HTTP {(int)response.StatusCode}: {Truncate(body, 200)}",
+                StatusCode: (int)response.StatusCode);
+        }
+
+        if (!TryParseOpenAiModelList(body, out IReadOnlyList<string> models))
+        {
+            return new LocalAiConnectionResult(
+                IsSuccess: false,
+                Models: Array.Empty<string>(),
+                Message: "Server returned malformed JSON from /v1/models.",
+                StatusCode: (int)response.StatusCode);
+        }
+
+        IReadOnlyList<LocalAiModelInfo> detailed = models
+            .Select(id => new LocalAiModelInfo(id, IsLoaded: true, LoadedInstanceIds: [id]))
+            .ToArray();
+
+        string message = models.Count > 0
+            ? $"Connected successfully. Found {models.Count} model(s) via /v1/models."
+            : "Connected successfully, but no models are currently reported by /v1/models. Load a model in LM Studio.";
+
+        return new LocalAiConnectionResult(
+            IsSuccess: true,
+            Models: models,
+            Message: message,
+            StatusCode: (int)response.StatusCode,
+            DetailedModels: detailed,
+            SupportsNativeModelManagement: false);
+    }
+
+    private async Task<(bool IsSuccess, string ErrorMessage, int? StatusCode)> UnloadModelInstanceAsync(
+        LocalAiUserSettings settings,
+        string instanceId,
+        CancellationToken cancellationToken)
+    {
+        Uri endpoint = BuildLmStudioNativeEndpointUri(settings.BaseUrl, "api/v1/models/unload");
+        string jsonPayload = JsonSerializer.Serialize(new { instance_id = instanceId });
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+        };
+
+        ApplyOptionalBearerToken(request, settings.ApiBearerToken);
+
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return response.IsSuccessStatusCode
+            ? (true, string.Empty, (int)response.StatusCode)
+            : (false, $"HTTP {(int)response.StatusCode}: {Truncate(body, 200)}", (int)response.StatusCode);
+    }
+
+    private async Task<(bool IsSuccess, string? LoadedInstanceId, string ErrorMessage, int? StatusCode)> LoadModelAsync(
+        LocalAiUserSettings settings,
+        string modelKey,
+        CancellationToken cancellationToken)
+    {
+        Uri endpoint = BuildLmStudioNativeEndpointUri(settings.BaseUrl, "api/v1/models/load");
+        string jsonPayload = JsonSerializer.Serialize(new { model = modelKey });
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+        };
+
+        ApplyOptionalBearerToken(request, settings.ApiBearerToken);
+
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return (false, null, $"HTTP {(int)response.StatusCode}: {Truncate(body, 200)}", (int)response.StatusCode);
+        }
+
+        string? instanceId = TryExtractLoadedInstanceId(body);
+        return (true, instanceId, string.Empty, (int)response.StatusCode);
     }
 
     private async Task<string> SendChatCompletionAsync(
@@ -175,33 +606,219 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
 
         ApplyOptionalBearerToken(request, settings.ApiBearerToken);
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-
-        string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        HttpResponseMessage response;
+        try
         {
-            throw new LocalAiAuthenticationException(
-                $"Local AI server rejected authentication ({(int)response.StatusCode}). Verify your LM Studio API Bearer Token in Settings.",
-                (int)response.StatusCode);
+            response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Local AI server timed out while generating a completion.");
         }
 
-        if (!response.IsSuccessStatusCode)
+        using (response)
         {
-            throw new InvalidOperationException(
-                $"Local AI server returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
-        }
+            string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
 
-        return ExtractAssistantContent(responseBody);
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                throw new LocalAiAuthenticationException(
+                    $"Local AI server rejected authentication ({(int)response.StatusCode}). Verify your LM Studio API Bearer Token in Settings.",
+                    (int)response.StatusCode);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(
+                    $"Local AI server returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
+            }
+
+            return ExtractAssistantContent(responseBody);
+        }
     }
 
+    /// <summary>
+    /// Builds an OpenAI-compatible /v1/* endpoint URI. Automatically appends /v1/ when the user configures
+    /// only a bare server origin such as http://127.0.0.1:1234.
+    /// </summary>
     internal static Uri BuildEndpointUri(string baseUrl, string relativePath)
     {
-        string normalizedBase = baseUrl.Trim().TrimEnd('/') + "/";
-        return new Uri(new Uri(normalizedBase, UriKind.Absolute), relativePath.TrimStart('/'));
+        var baseUri = new Uri(baseUrl.Trim(), UriKind.Absolute);
+        string absolutePath = baseUri.AbsolutePath.TrimEnd('/');
+
+        string effectiveBase;
+        if (string.IsNullOrEmpty(absolutePath))
+        {
+            effectiveBase = $"{baseUri.GetLeftPart(UriPartial.Authority)}/v1/";
+        }
+        else if (absolutePath.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            string prefix = absolutePath[..^"/api/v1".Length];
+            effectiveBase = $"{baseUri.GetLeftPart(UriPartial.Authority)}{prefix}/v1/";
+        }
+        else
+        {
+            effectiveBase = $"{baseUri.GetLeftPart(UriPartial.Authority)}{absolutePath}/";
+        }
+
+        return new Uri(new Uri(effectiveBase, UriKind.Absolute), relativePath.TrimStart('/'));
+    }
+
+    /// <summary>
+    /// Builds an LM Studio native REST API endpoint URI (/api/v1/*) by stripping any trailing /v1 or /api/v1 suffix.
+    /// </summary>
+    internal static Uri BuildLmStudioNativeEndpointUri(string baseUrl, string relativeApiPath)
+    {
+        var baseUri = new Uri(baseUrl.Trim(), UriKind.Absolute);
+        string absolutePath = baseUri.AbsolutePath.TrimEnd('/');
+
+        if (absolutePath.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            absolutePath = absolutePath[..^"/api/v1".Length];
+        }
+        else if (absolutePath.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            absolutePath = absolutePath[..^"/v1".Length];
+        }
+
+        string serverRoot = $"{baseUri.GetLeftPart(UriPartial.Authority)}{absolutePath.TrimEnd('/')}/";
+        return new Uri(new Uri(serverRoot, UriKind.Absolute), relativeApiPath.TrimStart('/'));
+    }
+
+    internal static bool TryParseNativeModelList(string json, out IReadOnlyList<LocalAiModelInfo> models)
+    {
+        models = Array.Empty<LocalAiModelInfo>();
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            if (!root.TryGetProperty("models", out JsonElement modelsArray) ||
+                modelsArray.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            var parsed = new List<LocalAiModelInfo>();
+
+            foreach (JsonElement item in modelsArray.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                // Skip embedding-only models when listing chat/vision models if a type discriminator is present.
+                if (item.TryGetProperty("type", out JsonElement typeProp) &&
+                    typeProp.ValueKind == JsonValueKind.String &&
+                    string.Equals(typeProp.GetString(), "embedding", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string? modelKey = ReadStringProperty(item, "key") ?? ReadStringProperty(item, "id");
+                if (string.IsNullOrWhiteSpace(modelKey))
+                {
+                    continue;
+                }
+
+                var instanceIds = new List<string>();
+                if (item.TryGetProperty("loaded_instances", out JsonElement instancesArray) &&
+                    instancesArray.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement inst in instancesArray.EnumerateArray())
+                    {
+                        string? instanceId = inst.ValueKind switch
+                        {
+                            JsonValueKind.String => inst.GetString()?.Trim(),
+                            JsonValueKind.Object => ReadStringProperty(inst, "instance_id") ?? ReadStringProperty(inst, "id"),
+                            _ => null
+                        };
+
+                        if (!string.IsNullOrWhiteSpace(instanceId) &&
+                            !instanceIds.Contains(instanceId, StringComparer.OrdinalIgnoreCase))
+                        {
+                            instanceIds.Add(instanceId);
+                        }
+                    }
+                }
+
+                if (!parsed.Any(existing => string.Equals(existing.Id, modelKey, StringComparison.OrdinalIgnoreCase)))
+                {
+                    parsed.Add(new LocalAiModelInfo(
+                        Id: modelKey,
+                        IsLoaded: instanceIds.Count > 0,
+                        LoadedInstanceIds: instanceIds));
+                }
+            }
+
+            models = parsed;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? TryExtractLoadedInstanceId(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            return ReadStringProperty(doc.RootElement, "instance_id") ??
+                   ReadStringProperty(doc.RootElement, "id");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static LocalAiModelInfo? FindMatchingModel(IReadOnlyList<LocalAiModelInfo> models, string requestedId)
+    {
+        LocalAiModelInfo? exact = models.FirstOrDefault(
+            m => string.Equals(m.Id, requestedId, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+        {
+            return exact;
+        }
+
+        return models.FirstOrDefault(m =>
+            m.LoadedInstanceIds.Any(inst => string.Equals(inst, requestedId, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static string? ReadStringProperty(JsonElement obj, string propertyName)
+    {
+        if (obj.TryGetProperty(propertyName, out JsonElement prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            string? value = prop.GetString()?.Trim();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
+        return null;
     }
 
     private static void ApplyOptionalBearerToken(HttpRequestMessage request, string? token)
@@ -213,34 +830,45 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         }
     }
 
-    private static IReadOnlyList<string> ParseModelList(string json)
+    private static bool TryParseOpenAiModelList(string json, out IReadOnlyList<string> models)
     {
-        var models = new List<string>();
+        var list = new List<string>();
+        models = list;
         if (string.IsNullOrWhiteSpace(json))
         {
-            return models;
+            return false;
         }
 
-        using JsonDocument doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("data", out JsonElement dataArray) ||
-            dataArray.ValueKind != JsonValueKind.Array)
+        try
         {
-            return models;
-        }
-
-        foreach (JsonElement item in dataArray.EnumerateArray())
-        {
-            if (item.TryGetProperty("id", out JsonElement idProp) && idProp.ValueKind == JsonValueKind.String)
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("data", out JsonElement dataArray) ||
+                dataArray.ValueKind != JsonValueKind.Array)
             {
-                string? id = idProp.GetString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(id) && !models.Contains(id, StringComparer.OrdinalIgnoreCase))
+                return false;
+            }
+
+            foreach (JsonElement item in dataArray.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("id", out JsonElement idProp) &&
+                    idProp.ValueKind == JsonValueKind.String)
                 {
-                    models.Add(id);
+                    string? id = idProp.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(id) && !list.Contains(id, StringComparer.OrdinalIgnoreCase))
+                    {
+                        list.Add(id);
+                    }
                 }
             }
-        }
 
-        return models;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static string ExtractAssistantContent(string responseBody)
@@ -293,4 +921,12 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         string trimmed = value.Trim();
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength] + "...";
     }
+
+    private sealed record NativeModelsQueryResult(
+        bool IsSupported,
+        bool IsSuccess,
+        bool IsAuthenticationFailure,
+        int? StatusCode,
+        IReadOnlyList<LocalAiModelInfo> Models,
+        string ErrorDetail);
 }

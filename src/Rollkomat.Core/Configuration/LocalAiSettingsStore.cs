@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace Rollkomat.Core.Configuration;
 
 /// <summary>
-/// Persists user-specific LM Studio settings (including the DPAPI-protected Bearer Token)
+/// Persists user-specific LM Studio settings (including the DPAPI-protected Bearer Token,
+/// Module 1/Module 2 preferred models, and optional Master Skill prompt overrides)
 /// outside the Git repository under %LocalAppData%\Rollkomat\local-settings.json.
 /// </summary>
 public sealed class LocalAiSettingsStore
@@ -67,6 +68,7 @@ public sealed class LocalAiSettingsStore
                 ? fallbackUrl
                 : persisted.LocalAiBaseUrl.Trim();
             string modelId = persisted.ModelId?.Trim() ?? fallbackModel;
+            string module2ModelId = persisted.Module2ModelId?.Trim() ?? string.Empty;
 
             string token = string.Empty;
             if (!string.IsNullOrWhiteSpace(persisted.ProtectedApiBearerToken))
@@ -83,7 +85,14 @@ public sealed class LocalAiSettingsStore
                 }
             }
 
-            return new LocalAiUserSettings(baseUrl, modelId, token);
+            return new LocalAiUserSettings(
+                BaseUrl: baseUrl,
+                ModelId: modelId,
+                ApiBearerToken: token,
+                Module2ModelId: module2ModelId,
+                FrameAnalysisMasterPrompt: persisted.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
+                ClipSummaryMasterPrompt: persisted.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
+                ReelAssemblyMasterPrompt: persisted.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty);
         }
         catch (Exception)
         {
@@ -112,7 +121,11 @@ public sealed class LocalAiSettingsStore
         {
             LocalAiBaseUrl = settings.BaseUrl?.Trim() ?? string.Empty,
             ModelId = settings.ModelId?.Trim() ?? string.Empty,
-            ProtectedApiBearerToken = protectedToken
+            Module2ModelId = settings.Module2ModelId?.Trim() ?? string.Empty,
+            ProtectedApiBearerToken = protectedToken,
+            FrameAnalysisMasterPrompt = settings.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
+            ClipSummaryMasterPrompt = settings.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
+            ReelAssemblyMasterPrompt = settings.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty
         };
 
         string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -143,6 +156,10 @@ public sealed class LocalAiSettingsStore
     {
         public string LocalAiBaseUrl { get; set; } = string.Empty;
         public string ModelId { get; set; } = string.Empty;
+        public string Module2ModelId { get; set; } = string.Empty;
         public string ProtectedApiBearerToken { get; set; } = string.Empty;
+        public string FrameAnalysisMasterPrompt { get; set; } = string.Empty;
+        public string ClipSummaryMasterPrompt { get; set; } = string.Empty;
+        public string ReelAssemblyMasterPrompt { get; set; } = string.Empty;
     }
 }
