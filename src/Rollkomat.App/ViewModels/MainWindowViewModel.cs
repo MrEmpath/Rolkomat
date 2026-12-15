@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows.Input;
 using Microsoft.Win32;
 using Rollkomat.App.Services;
+using Rollkomat.App.Themes;
 using Rollkomat.Core.Ai;
 using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
@@ -80,6 +81,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isScanning;
     private double _scanProgressPercent;
     private string _scanStatusText = "Select a folder with video clips, enter your prompt, and click 'Start Scan'.";
+    private AppTheme _selectedTheme = AppThemeCatalog.DefaultTheme;
 
     public MainWindowViewModel(
         AppSettings settings,
@@ -123,6 +125,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _frameAnalysisMasterPrompt = loadedAi.EffectiveFrameAnalysisPrompt;
         _clipSummaryMasterPrompt = loadedAi.EffectiveClipSummaryPrompt;
         _reelAssemblyMasterPrompt = loadedAi.EffectiveReelAssemblyPrompt;
+        _selectedTheme = AppThemeCatalog.NormalizeOrDefault(loadedAi.SelectedTheme);
+        ThemeManager.ApplyTheme(_selectedTheme);
 
         LoadVarietyPresetRows(loadedAi.EffectiveVarietyPresets);
         LoadNetworkModelRows(loadedAi.EffectiveNetworkModels);
@@ -215,6 +219,31 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     /// Raised when the user clears the saved Bearer token so the WPF PasswordBox clears immediately.
     /// </summary>
     public event EventHandler? BearerTokenCleared;
+
+    public IReadOnlyList<AppThemeOption> AvailableThemes => AppThemeCatalog.All;
+
+    public AppThemeOption SelectedThemeOption
+    {
+        get => AppThemeCatalog.GetOption(_selectedTheme);
+        set
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            AppTheme nextTheme = AppThemeCatalog.NormalizeOrDefault(value.Theme);
+            if (_selectedTheme == nextTheme)
+            {
+                return;
+            }
+
+            _selectedTheme = nextTheme;
+            ThemeManager.ApplyTheme(_selectedTheme);
+            OnPropertyChanged();
+            PersistThemeSelection(_selectedTheme);
+        }
+    }
 
     public AppSettings Settings { get; }
 
@@ -569,7 +598,29 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             VarietyPresets: presets,
             NetworkModels: networkProfiles,
             Module1NetworkProfileId: _selectedModule1NetworkProfileId?.Trim() ?? string.Empty,
-            Module2NetworkProfileId: _selectedModule2NetworkProfileId?.Trim() ?? string.Empty);
+            Module2NetworkProfileId: _selectedModule2NetworkProfileId?.Trim() ?? string.Empty,
+            SelectedTheme: _selectedTheme);
+    }
+
+    private void PersistThemeSelection(AppTheme theme)
+    {
+        try
+        {
+            // Persist immediately on live switch. If other unsaved Settings fields are mid-edit and invalid,
+            // update only SelectedTheme on the last valid persisted snapshot so theme choice is never lost.
+            LocalAiUserSettings candidate = BuildCurrentAiSettings();
+            ValidationResult validation = _aiSettingsValidator.Validate(candidate, requireModelId: false);
+            LocalAiUserSettings toSave = validation.IsValid
+                ? candidate
+                : _aiSettingsStore.Load(Settings) with { SelectedTheme = theme };
+
+            _aiSettingsStore.Save(toSave);
+            SettingsStatusText = $"Theme switched to '{AppThemeCatalog.GetOption(theme).DisplayName}' and saved.";
+        }
+        catch (Exception ex)
+        {
+            SettingsStatusText = $"Theme applied for this session, but saving preference failed: {ex.Message}";
+        }
     }
 
     /// <summary>

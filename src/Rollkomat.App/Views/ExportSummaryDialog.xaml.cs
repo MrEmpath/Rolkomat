@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using Rollkomat.App.Themes;
 using Rollkomat.Core.Domain;
 using Rollkomat.Core.Domain.Export;
 
@@ -18,6 +19,7 @@ public partial class ExportSummaryDialog : Window
     {
         ArgumentNullException.ThrowIfNull(result);
         InitializeComponent();
+        WindowChromeHelper.EnableDarkTitleBar(this);
 
         _outputFilePath = result.OutputFilePath;
         SummaryMessageText.Text = result.SummaryMessage;

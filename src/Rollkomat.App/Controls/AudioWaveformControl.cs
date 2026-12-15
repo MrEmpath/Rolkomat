@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using Rollkomat.App.Themes;
+using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Media;
 
 namespace Rollkomat.App.Controls;
@@ -17,32 +19,29 @@ public sealed class AudioWaveformControl : FrameworkElement
     private const double TimeAxisHeight = 20.0;
     private const double TopPadding = 4.0;
 
-    private static readonly Brush BackgroundBrush = CreateFrozenBrush(Color.FromRgb(0x0F, 0x17, 0x2A));
-    private static readonly Brush RulerBackgroundBrush = CreateFrozenBrush(Color.FromRgb(0x1E, 0x29, 0x3B));
-    private static readonly Brush ActiveWindowFillBrush = CreateFrozenBrush(Color.FromArgb(0x32, 0x0E, 0xA5, 0xE9));
-    private static readonly Brush ActiveWindowBorderBrush = CreateFrozenBrush(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8));
-    private static readonly Brush TruncationEdgeBrush = CreateFrozenBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
-    private static readonly Brush PeakInactiveBrush = CreateFrozenBrush(Color.FromArgb(0x99, 0x64, 0x74, 0x8B));
-    private static readonly Brush RmsInactiveBrush = CreateFrozenBrush(Color.FromArgb(0xCC, 0x94, 0xA3, 0xB8));
-    private static readonly Brush PeakActiveBrush = CreateFrozenBrush(Color.FromArgb(0xAA, 0x38, 0xBD, 0xF8));
-    private static readonly Brush RmsActiveBrush = CreateFrozenBrush(Color.FromArgb(0xEE, 0x2D, 0xD4, 0xBF));
-    private static readonly Brush StartMarkerBrush = CreateFrozenBrush(Color.FromRgb(0x10, 0xB9, 0x81));
-    private static readonly Brush PlayheadBrush = CreateFrozenBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
-    private static readonly Brush HoverGuideBrush = CreateFrozenBrush(Color.FromArgb(0x80, 0xE2, 0xE8, 0xF0));
-    private static readonly Brush HoverPillBrush = CreateFrozenBrush(Color.FromArgb(0xE6, 0x0F, 0x17, 0x2A));
-    private static readonly Brush RulerTextBrush = CreateFrozenBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
-    private static readonly Brush PlaceholderTextBrush = CreateFrozenBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
-    private static readonly Brush WhiteTextBrush = CreateFrozenBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
+    private Brush BackgroundBrush = CreateFrozenBrush(Color.FromRgb(0x10, 0x12, 0x16));
+    private Brush RulerBackgroundBrush = CreateFrozenBrush(Color.FromRgb(0x19, 0x1C, 0x21));
+    private Brush ActiveWindowFillBrush = CreateFrozenBrush(Color.FromArgb(0x30, 0x4C, 0x8B, 0xF5));
+    private Brush PeakInactiveBrush = CreateFrozenBrush(Color.FromArgb(0x88, 0x64, 0x74, 0x8B));
+    private Brush RmsInactiveBrush = CreateFrozenBrush(Color.FromArgb(0xBB, 0x94, 0xA3, 0xB8));
+    private Brush PeakActiveBrush = CreateFrozenBrush(Color.FromArgb(0xAA, 0x4C, 0x8B, 0xF5));
+    private Brush RmsActiveBrush = CreateFrozenBrush(Color.FromArgb(0xEE, 0x6A, 0xA4, 0xFF));
+    private Brush StartMarkerBrush = CreateFrozenBrush(Color.FromRgb(0x2E, 0xA0, 0x7B));
+    private Brush PlayheadBrush = CreateFrozenBrush(Color.FromRgb(0xD9, 0x9B, 0x38));
+    private Brush HoverPillBrush = CreateFrozenBrush(Color.FromArgb(0xE6, 0x10, 0x12, 0x16));
+    private Brush RulerTextBrush = CreateFrozenBrush(Color.FromRgb(0x9A, 0xA1, 0xAE));
+    private Brush PlaceholderTextBrush = CreateFrozenBrush(Color.FromRgb(0x9A, 0xA1, 0xAE));
+    private Brush WhiteTextBrush = CreateFrozenBrush(Color.FromRgb(0xE6, 0xE8, 0xEC));
 
-    private static readonly Pen BorderPen = CreateFrozenPen(Color.FromRgb(0x33, 0x41, 0x55), 1.0);
-    private static readonly Pen CenterLinePen = CreateFrozenPen(Color.FromArgb(0x66, 0x47, 0x55, 0x69), 1.0);
-    private static readonly Pen RulerDividerPen = CreateFrozenPen(Color.FromRgb(0x33, 0x41, 0x55), 1.0);
-    private static readonly Pen RulerTickPen = CreateFrozenPen(Color.FromRgb(0x64, 0x74, 0x8B), 1.0);
-    private static readonly Pen StartMarkerPen = CreateFrozenPen(Color.FromRgb(0x10, 0xB9, 0x81), 2.0);
-    private static readonly Pen PlayheadPen = CreateFrozenPen(Color.FromRgb(0xF5, 0x9E, 0x0B), 2.0);
-    private static readonly Pen ActiveWindowBorderPen = CreateFrozenPen(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8), 1.0);
-    private static readonly Pen TruncationEdgePen = CreateFrozenPen(Color.FromRgb(0xF5, 0x9E, 0x0B), 2.0);
-    private static readonly Pen HoverGuidePen = CreateFrozenPen(Color.FromArgb(0x70, 0xE2, 0xE8, 0xF0), 1.0);
+    private Pen BorderPen = CreateFrozenPen(Color.FromRgb(0x2E, 0x32, 0x3A), 1.0);
+    private Pen CenterLinePen = CreateFrozenPen(Color.FromArgb(0x66, 0x47, 0x55, 0x69), 1.0);
+    private Pen RulerDividerPen = CreateFrozenPen(Color.FromRgb(0x2E, 0x32, 0x3A), 1.0);
+    private Pen RulerTickPen = CreateFrozenPen(Color.FromRgb(0x64, 0x74, 0x8B), 1.0);
+    private Pen StartMarkerPen = CreateFrozenPen(Color.FromRgb(0x2E, 0xA0, 0x7B), 2.0);
+    private Pen PlayheadPen = CreateFrozenPen(Color.FromRgb(0xD9, 0x9B, 0x38), 2.0);
+    private Pen ActiveWindowBorderPen = CreateFrozenPen(Color.FromArgb(0x88, 0x4C, 0x8B, 0xF5), 1.0);
+    private Pen TruncationEdgePen = CreateFrozenPen(Color.FromRgb(0xD9, 0x9B, 0x38), 2.0);
+    private Pen HoverGuidePen = CreateFrozenPen(Color.FromArgb(0x70, 0xE2, 0xE8, 0xF0), 1.0);
 
     private static readonly Typeface RulerTypeface = new("Consolas");
     private static readonly Typeface UiTypeface = new("Segoe UI");
@@ -78,6 +77,66 @@ public sealed class AudioWaveformControl : FrameworkElement
     {
         ClipToBounds = true;
         Cursor = Cursors.Hand;
+        RefreshThemeBrushes();
+        Loaded += OnControlLoaded;
+        Unloaded += OnControlUnloaded;
+    }
+
+    private void OnControlLoaded(object sender, RoutedEventArgs e)
+    {
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        RefreshThemeBrushes();
+        InvalidateVisual();
+    }
+
+    private void OnControlUnloaded(object sender, RoutedEventArgs e)
+    {
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged(object? sender, AppTheme theme)
+    {
+        RefreshThemeBrushes();
+        InvalidateVisual();
+    }
+
+    private void RefreshThemeBrushes()
+    {
+        Color bg = ThemeManager.GetColor("WaveformBgColor", Color.FromRgb(0x10, 0x12, 0x16));
+        Color rulerBg = ThemeManager.GetColor("WaveformRulerBgColor", Color.FromRgb(0x19, 0x1C, 0x21));
+        Color accent = ThemeManager.GetColor("WaveformAccentColor", Color.FromRgb(0x4C, 0x8B, 0xF5));
+        Color activeRms = ThemeManager.GetColor("WaveformActiveRmsColor", Color.FromRgb(0x6A, 0xA4, 0xFF));
+        Color start = ThemeManager.GetColor("WaveformStartColor", Color.FromRgb(0x2E, 0xA0, 0x7B));
+        Color playhead = ThemeManager.GetColor("WaveformPlayheadColor", Color.FromRgb(0xD9, 0x9B, 0x38));
+        Color border = ThemeManager.GetColor("BorderColor", Color.FromRgb(0x2E, 0x32, 0x3A));
+        Color muted = ThemeManager.GetColor("TextMutedColor", Color.FromRgb(0x9A, 0xA1, 0xAE));
+        Color primary = ThemeManager.GetColor("TextPrimaryColor", Color.FromRgb(0xE6, 0xE8, 0xEC));
+        Color warning = ThemeManager.GetColor("WarningColor", Color.FromRgb(0xD9, 0x9B, 0x38));
+
+        BackgroundBrush = CreateFrozenBrush(bg);
+        RulerBackgroundBrush = CreateFrozenBrush(rulerBg);
+        ActiveWindowFillBrush = CreateFrozenBrush(Color.FromArgb(0x2E, accent.R, accent.G, accent.B));
+        PeakInactiveBrush = CreateFrozenBrush(Color.FromArgb(0x78, muted.R, muted.G, muted.B));
+        RmsInactiveBrush = CreateFrozenBrush(Color.FromArgb(0xB0, muted.R, muted.G, muted.B));
+        PeakActiveBrush = CreateFrozenBrush(Color.FromArgb(0xAA, accent.R, accent.G, accent.B));
+        RmsActiveBrush = CreateFrozenBrush(Color.FromArgb(0xEE, activeRms.R, activeRms.G, activeRms.B));
+        StartMarkerBrush = CreateFrozenBrush(start);
+        PlayheadBrush = CreateFrozenBrush(playhead);
+        HoverPillBrush = CreateFrozenBrush(Color.FromArgb(0xE8, bg.R, bg.G, bg.B));
+        RulerTextBrush = CreateFrozenBrush(muted);
+        PlaceholderTextBrush = CreateFrozenBrush(muted);
+        WhiteTextBrush = CreateFrozenBrush(primary);
+
+        BorderPen = CreateFrozenPen(border, 1.0);
+        CenterLinePen = CreateFrozenPen(Color.FromArgb(0x55, muted.R, muted.G, muted.B), 1.0);
+        RulerDividerPen = CreateFrozenPen(border, 1.0);
+        RulerTickPen = CreateFrozenPen(Color.FromArgb(0xAA, muted.R, muted.G, muted.B), 1.0);
+        StartMarkerPen = CreateFrozenPen(start, 2.0);
+        PlayheadPen = CreateFrozenPen(playhead, 2.0);
+        ActiveWindowBorderPen = CreateFrozenPen(Color.FromArgb(0x99, accent.R, accent.G, accent.B), 1.0);
+        TruncationEdgePen = CreateFrozenPen(warning, 2.0);
+        HoverGuidePen = CreateFrozenPen(Color.FromArgb(0x70, primary.R, primary.G, primary.B), 1.0);
     }
 
     /// <summary>
@@ -324,7 +383,7 @@ public sealed class AudioWaveformControl : FrameworkElement
         dc.DrawRectangle(null, BorderPen, new Rect(0.5, 0.5, width - 1.0, height - 1.0));
     }
 
-    private static void DrawTimeAxis(
+    private void DrawTimeAxis(
         DrawingContext dc,
         double width,
         double waveHeight,

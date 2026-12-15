@@ -4,6 +4,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Rollkomat.App.Themes;
 using Rollkomat.App.ViewModels;
 
 namespace Rollkomat.App.Views;
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
     {
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         InitializeComponent();
+        WindowChromeHelper.EnableDarkTitleBar(this);
         DataContext = _viewModel;
 
         // Populate masked dots if a DPAPI-protected Bearer token was already stored locally.

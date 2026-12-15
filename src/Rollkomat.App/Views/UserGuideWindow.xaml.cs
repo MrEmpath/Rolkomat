@@ -4,6 +4,8 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Rollkomat.App.Services;
+using Rollkomat.App.Themes;
+using Rollkomat.Core.Configuration;
 
 namespace Rollkomat.App.Views;
 
@@ -16,25 +18,24 @@ public partial class UserGuideWindow : Window
 {
     private const int MaxSearchQueryLength = 120;
 
-    private static readonly Brush ActiveLangBackground = FreezeBrush("#1D4ED8");
-    private static readonly Brush ActiveLangForeground = Brushes.White;
-    private static readonly Brush InactiveLangBackground = FreezeBrush("#F1F5F9");
-    private static readonly Brush InactiveLangForeground = FreezeBrush("#1E293B");
-    private static readonly Brush MatchHighlightBrush = FreezeBrush("#FEF08A");
-    private static readonly Brush ActiveMatchHighlightBrush = FreezeBrush("#FACC15");
+    private static readonly Brush MatchHighlightBrush = FreezeBrush("#4D3B14");
+    private static readonly Brush ActiveMatchHighlightBrush = FreezeBrush("#8A6216");
 
     private sealed record SearchMatch(TextRange Range, object? OriginalBackground);
 
     private readonly List<SearchMatch> _searchMatches = [];
     private CancellationTokenSource? _loadCts;
     private UserGuideLanguage _currentLanguage = UserGuideLanguage.Polish;
+    private string _cachedMarkdown = string.Empty;
     private int _currentMatchIndex = -1;
     private bool _isLoading;
 
     public UserGuideWindow(UserGuideLanguage initialLanguage = UserGuideLanguage.Polish)
     {
         InitializeComponent();
+        WindowChromeHelper.EnableDarkTitleBar(this);
         _currentLanguage = Enum.IsDefined(initialLanguage) ? initialLanguage : UserGuideLanguage.Polish;
+        ThemeManager.ThemeChanged += OnThemeChanged;
         Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
     }
@@ -93,15 +94,8 @@ public partial class UserGuideWindow : Window
             }
 
             HideError();
-            RenderedMarkdownDocument rendered = MarkdownFlowDocumentRenderer.Render(result.MarkdownContent);
-            DocumentViewer.Document = rendered.Document;
-            TocListBox.ItemsSource = rendered.TableOfContents;
-
-            // Re-apply active search query when switching languages so the user keeps search context.
-            if (!string.IsNullOrWhiteSpace(SearchTextBox.Text))
-            {
-                ExecuteSearch(SearchTextBox.Text);
-            }
+            _cachedMarkdown = result.MarkdownContent;
+            RenderCachedMarkdown();
         }
         catch (OperationCanceledException)
         {
@@ -117,16 +111,44 @@ public partial class UserGuideWindow : Window
         }
     }
 
+    private void RenderCachedMarkdown()
+    {
+        RenderedMarkdownDocument rendered = MarkdownFlowDocumentRenderer.Render(_cachedMarkdown);
+        DocumentViewer.Document = rendered.Document;
+        TocListBox.ItemsSource = rendered.TableOfContents;
+
+        // Re-apply active search query when switching languages or themes so the user keeps search context.
+        if (!string.IsNullOrWhiteSpace(SearchTextBox.Text))
+        {
+            ExecuteSearch(SearchTextBox.Text);
+        }
+    }
+
+    private void OnThemeChanged(object? sender, AppTheme theme)
+    {
+        UpdateLanguageChrome(_currentLanguage);
+        if (!string.IsNullOrEmpty(_cachedMarkdown))
+        {
+            ClearSearchHighlights();
+            RenderCachedMarkdown();
+        }
+    }
+
     private void UpdateLanguageChrome(UserGuideLanguage language)
     {
         bool isPolish = language == UserGuideLanguage.Polish;
 
-        PolishButton.Background = isPolish ? ActiveLangBackground : InactiveLangBackground;
-        PolishButton.Foreground = isPolish ? ActiveLangForeground : InactiveLangForeground;
+        Brush activeBg = ThemeManager.GetBrush("AccentBrush", Brushes.SteelBlue);
+        Brush activeFg = ThemeManager.GetBrush("TextOnAccentBrush", Brushes.White);
+        Brush inactiveBg = ThemeManager.GetBrush("SurfaceAltBrush", Brushes.DimGray);
+        Brush inactiveFg = ThemeManager.GetBrush("TextPrimaryBrush", Brushes.White);
+
+        PolishButton.Background = isPolish ? activeBg : inactiveBg;
+        PolishButton.Foreground = isPolish ? activeFg : inactiveFg;
         PolishButton.FontWeight = isPolish ? FontWeights.SemiBold : FontWeights.Normal;
 
-        EnglishButton.Background = !isPolish ? ActiveLangBackground : InactiveLangBackground;
-        EnglishButton.Foreground = !isPolish ? ActiveLangForeground : InactiveLangForeground;
+        EnglishButton.Background = !isPolish ? activeBg : inactiveBg;
+        EnglishButton.Foreground = !isPolish ? activeFg : inactiveFg;
         EnglishButton.FontWeight = !isPolish ? FontWeights.SemiBold : FontWeights.Normal;
 
         TocHeaderLabel.Text = isPolish ? "Spis treści" : "Table of Contents";
@@ -345,6 +367,7 @@ public partial class UserGuideWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        ThemeManager.ThemeChanged -= OnThemeChanged;
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;

@@ -149,7 +149,8 @@ public sealed class LocalAiSettingsStore
                 VarietyPresets: ReelVarietyPresetDefaults.NormalizeOrDefault(persisted.VarietyPresets),
                 NetworkModels: networkModels,
                 Module1NetworkProfileId: m1NetworkId,
-                Module2NetworkProfileId: m2NetworkId);
+                Module2NetworkProfileId: m2NetworkId,
+                SelectedTheme: AppThemeCatalog.ParseOrDefault(persisted.SelectedTheme));
         }
         catch (Exception)
         {
@@ -203,7 +204,8 @@ public sealed class LocalAiSettingsStore
             VarietyPresets = settings.EffectiveVarietyPresets.ToList(),
             NetworkModels = persistedNetworkModels,
             Module1NetworkProfileId = settings.Module1NetworkProfileId?.Trim() ?? string.Empty,
-            Module2NetworkProfileId = settings.Module2NetworkProfileId?.Trim() ?? string.Empty
+            Module2NetworkProfileId = settings.Module2NetworkProfileId?.Trim() ?? string.Empty,
+            SelectedTheme = AppThemeCatalog.NormalizeOrDefault(settings.SelectedTheme).ToString()
         };
 
         string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -243,6 +245,7 @@ public sealed class LocalAiSettingsStore
         public List<PersistedNetworkModelProfile>? NetworkModels { get; set; }
         public string Module1NetworkProfileId { get; set; } = string.Empty;
         public string Module2NetworkProfileId { get; set; } = string.Empty;
+        public string SelectedTheme { get; set; } = string.Empty;
     }
 
     private sealed class PersistedNetworkModelProfile

@@ -1,5 +1,6 @@
 using System.Windows;
 using Rollkomat.App.Services;
+using Rollkomat.App.Themes;
 
 namespace Rollkomat.App.Views;
 
@@ -11,6 +12,7 @@ public partial class OverflowExportDialog : Window
     public OverflowExportDialog(int overflowCount, int totalCount)
     {
         InitializeComponent();
+        WindowChromeHelper.EnableDarkTitleBar(this);
         int normalCount = Math.Max(0, totalCount - overflowCount);
         SummaryTextBlock.Text =
             $"Your timeline currently contains {overflowCount} [Overflow] slot(s) out of {totalCount} total slot(s) ({normalCount} normal slot(s)).\n\n" +

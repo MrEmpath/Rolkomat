@@ -9,7 +9,7 @@
         MinWidth="940"
         MinHeight="680"
         WindowStartupLocation="CenterScreen"
-        Background="#F8FAFC">
+        Background="{DynamicResource AppBgBrush}">
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -26,21 +26,21 @@
                 <TextBlock Text="Rollkomat"
                            FontSize="22"
                            FontWeight="Bold"
-                           Foreground="#0F172A" />
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
                 <TextBlock Text="100% local, non-destructive AI video scanner (Module 1) &amp; beat-aware VEGAS Pro 19 reel builder (Module 2)"
                            Margin="0,2,0,0"
-                           Foreground="#475569" />
+                           Foreground="{DynamicResource TextMutedBrush}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Border VerticalAlignment="Center"
-                        Background="#EFF6FF"
-                        BorderBrush="#BFDBFE"
+                        Background="{DynamicResource AccentTintBrush}"
+                        BorderBrush="{DynamicResource AccentBorderBrush}"
                         BorderThickness="1"
-                        CornerRadius="5"
+                        CornerRadius="6"
                         Padding="10,6"
                         MaxWidth="520">
                     <TextBlock Text="{Binding ActiveAiSummary}"
-                               Foreground="#1E3A8A"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
                                FontSize="12"
                                FontWeight="Medium"
                                TextTrimming="CharacterEllipsis" />
@@ -51,16 +51,13 @@
                         VerticalAlignment="Center"
                         Padding="12,6"
                         Margin="8,0,0,0"
-                        Background="#FFFFFF"
-                        BorderBrush="#CBD5E1"
-                        Foreground="#0F172A"
                         FontWeight="SemiBold"
                         Cursor="Hand" />
             </StackPanel>
         </Grid>
 
         <!-- Main Workspace Tabs -->
-        <TabControl Grid.Row="1" Background="#FFFFFF" BorderBrush="#CBD5E1">
+        <TabControl Grid.Row="1">
             <!-- ============================================================= -->
             <!-- TAB 1: MODULE 1 VIDEO SCANNER                                 -->
             <!-- ============================================================= -->
@@ -149,43 +146,38 @@
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                             <Button Content="Start Scan"
                                     Command="{Binding StartScanCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}"
                                     Padding="18,8"
-                                    Margin="0,0,10,0"
-                                    Background="#2563EB"
-                                    Foreground="White"
-                                    BorderThickness="0"
-                                    FontWeight="SemiBold" />
+                                    Margin="0,0,10,0" />
 
                             <Button Content="Cancel Scan"
                                     Command="{Binding CancelScanCommand}"
-                                    Padding="16,8"
-                                    Background="#DC2626"
-                                    Foreground="White"
-                                    BorderThickness="0"
-                                    FontWeight="SemiBold" />
+                                    Style="{StaticResource DangerButtonStyle}"
+                                    Padding="16,8" />
                         </StackPanel>
 
                         <ProgressBar Value="{Binding ScanProgressPercent, Mode=OneWay}"
                                      Minimum="0"
                                      Maximum="100"
-                                     Height="16"
-                                     Margin="0,0,0,6" />
+                                     Height="10"
+                                     Margin="0,0,0,8" />
 
                         <TextBox Text="{Binding ScanStatusText, Mode=OneWay}"
                                  IsReadOnly="True"
                                  TextWrapping="Wrap"
                                  BorderThickness="0"
                                  Background="Transparent"
-                                 Foreground="#1E293B"
-                                 FontWeight="Medium" />
+                                 Foreground="{DynamicResource TextSecondaryBrush}"
+                                 FontWeight="Medium"
+                                 Padding="0" />
                     </StackPanel>
 
                     <!-- Live Scan Activity Log -->
                     <Border Grid.Row="4"
-                            BorderBrush="#CBD5E1"
+                            BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="1"
-                            CornerRadius="4"
-                            Background="#F8FAFC">
+                            CornerRadius="8"
+                            Background="{DynamicResource InputBgBrush}">
                         <ListBox ItemsSource="{Binding ScanLogEntries}"
                                  BorderThickness="0"
                                  Background="Transparent"
@@ -220,12 +212,9 @@
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
                                 <Button Content="Save Project (.rkmproj)"
                                         Command="{Binding SaveProjectCommand}"
+                                        Style="{StaticResource TealButtonStyle}"
                                         Padding="12,6"
-                                        Margin="0,0,8,0"
-                                        Background="#0F766E"
-                                        Foreground="White"
-                                        BorderThickness="0"
-                                        FontWeight="SemiBold" />
+                                        Margin="0,0,8,0" />
                                 <Button Content="Load Project"
                                         Command="{Binding LoadProjectCommand}"
                                         Padding="12,6"
@@ -233,16 +222,13 @@
                                 <Button Content="{Binding ExportButtonLabel}"
                                         Command="{Binding ExportTimelineCommand}"
                                         ToolTip="Export the current timeline to VEGAS Pro 19 without modifying any source media."
-                                        Padding="14,6"
-                                        Background="#15803D"
-                                        Foreground="White"
-                                        BorderThickness="0"
-                                        FontWeight="SemiBold" />
+                                        Style="{StaticResource SuccessButtonStyle}"
+                                        Padding="14,6" />
                             </StackPanel>
                         </Grid>
 
                         <!-- Project Technical Parameters -->
-                        <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="5" Padding="10" Margin="0,0,0,10">
+                        <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <StackPanel IsEnabled="{Binding IsNotBusy}">
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
@@ -328,11 +314,11 @@
                                 AllowDrop="True"
                                 PreviewDragOver="OnAudioDropZonePreviewDragOver"
                                 Drop="OnAudioDropZoneDrop"
-                                Background="#F8FAFC"
-                                BorderBrush="#E2E8F0"
+                                Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="5"
-                                Padding="10"
+                                CornerRadius="8"
+                                Padding="12"
                                 Margin="0,0,0,10">
                             <StackPanel IsEnabled="{Binding IsNotBusy}">
                                 <Grid Margin="0,0,0,8">
@@ -349,7 +335,7 @@
                                     </StackPanel>
 
                                     <Button Grid.Column="1" VerticalAlignment="Bottom" Content="Browse .mp3..." Command="{Binding BrowseAudioCommand}" Padding="10,5" Margin="0,0,6,0" />
-                                    <Button Grid.Column="2" VerticalAlignment="Bottom" Content="Detect BPM" Command="{Binding DetectBpmCommand}" Padding="12,5" Margin="0,0,6,0" Background="#0F766E" Foreground="White" BorderThickness="0" FontWeight="SemiBold" />
+                                    <Button Grid.Column="2" VerticalAlignment="Bottom" Content="Detect BPM" Command="{Binding DetectBpmCommand}" Style="{StaticResource TealButtonStyle}" Padding="12,5" Margin="0,0,6,0" />
                                     <Button Grid.Column="3" VerticalAlignment="Bottom" Content="Clear" Command="{Binding ClearAudioCommand}" Padding="10,5" />
                                 </Grid>
 
@@ -396,7 +382,7 @@
                                                VerticalAlignment="Bottom"
                                                Margin="0,0,0,4"
                                                Text="{Binding AudioInfoSummary}"
-                                               Foreground="#475569"
+                                               Foreground="{DynamicResource TextMutedBrush}"
                                                FontSize="12"
                                                TextWrapping="Wrap" />
                                 </Grid>
@@ -425,12 +411,9 @@
                                         <Button Content="{Binding AudioPlayPauseLabel}"
                                                 Click="OnAudioTrackPlayPauseClick"
                                                 IsEnabled="{Binding HasAudioTrack}"
+                                                Style="{StaticResource PrimaryButtonStyle}"
                                                 Padding="12,4"
-                                                Margin="0,0,6,0"
-                                                Background="#0284C7"
-                                                Foreground="White"
-                                                BorderThickness="0"
-                                                FontWeight="SemiBold" />
+                                                Margin="0,0,6,0" />
                                         <Button Content="Stop"
                                                 Click="OnAudioTrackStopClick"
                                                 IsEnabled="{Binding HasAudioTrack}"
@@ -442,11 +425,8 @@
                                                 Margin="0,0,6,0" />
                                         <Button Content="Set Start Here"
                                                 Command="{Binding SetAudioStartFromPlayheadCommand}"
+                                                Style="{StaticResource SuccessButtonStyle}"
                                                 Padding="12,4"
-                                                Background="#059669"
-                                                Foreground="White"
-                                                BorderThickness="0"
-                                                FontWeight="SemiBold"
                                                 ToolTip="Set Audio Start (s) to the current waveform playhead position and align beat phase." />
                                     </StackPanel>
 
@@ -456,14 +436,14 @@
                                                FontFamily="Consolas"
                                                FontSize="12"
                                                FontWeight="SemiBold"
-                                               Foreground="#0F172A" />
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
 
                                     <TextBlock Grid.Column="4"
                                                VerticalAlignment="Center"
                                                HorizontalAlignment="Right"
-                                               Text="Click/drag waveform to scrub playback  |  Green = Audio Start  |  Blue = Active Reel Window"
+                                               Text="Click/drag waveform to scrub playback  |  Start Marker = Audio Start  |  Highlighted = Active Reel Window"
                                                FontSize="11"
-                                               Foreground="#64748B"
+                                               Foreground="{DynamicResource TextMutedBrush}"
                                                TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </StackPanel>
@@ -474,24 +454,24 @@
                                 AllowDrop="True"
                                 PreviewDragOver="OnWorkspacePreviewDragOver"
                                 Drop="OnWorkspaceDrop"
-                                Background="#FFFFFF"
-                                BorderBrush="#94A3B8"
+                                Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderStrongBrush}"
                                 BorderThickness="1"
-                                CornerRadius="5"
-                                Padding="10"
+                                CornerRadius="8"
+                                Padding="12"
                                 Margin="0,0,0,10">
                             <StackPanel>
-                                <Grid Margin="0,0,0,6">
+                                <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding WorkspaceSummaryText}" FontWeight="SemiBold" Foreground="#0F172A" />
+                                        <TextBlock Text="{Binding WorkspaceSummaryText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
                                         <TextBlock Text="Drag &amp; drop video clips, still images (.jpg/.png/.bmp), or folders from Windows Explorer here. Unanalyzed videos appear grayed-out."
                                                    FontSize="11"
-                                                   Foreground="#64748B" />
+                                                   Foreground="{DynamicResource TextMutedBrush}" />
                                     </StackPanel>
 
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
@@ -499,12 +479,9 @@
                                         <Button Content="Add Folder..." Command="{Binding AddFolderCommand}" Padding="10,5" Margin="0,0,6,0" />
                                         <Button Content="Analyze Missing Clips"
                                                 Command="{Binding AnalyzeMissingClipsCommand}"
+                                                Style="{StaticResource PrimaryButtonStyle}"
                                                 Padding="10,5"
-                                                Margin="0,0,6,0"
-                                                Background="#7C3AED"
-                                                Foreground="White"
-                                                BorderThickness="0"
-                                                FontWeight="SemiBold" />
+                                                Margin="0,0,6,0" />
                                         <Button Content="Remove Selected" Command="{Binding RemoveSelectedAssetCommand}" Padding="10,5" Margin="0,0,6,0" />
                                         <Button Content="Clear" Command="{Binding ClearWorkspaceCommand}" Padding="10,5" />
                                     </StackPanel>
@@ -521,12 +498,12 @@
                                           Height="165"
                                           IsReadOnly="False">
                                     <DataGrid.RowStyle>
-                                        <Style TargetType="DataGridRow">
+                                        <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsGrayedOut}" Value="True">
-                                                    <Setter Property="Opacity" Value="0.52" />
-                                                    <Setter Property="Background" Value="#F1F5F9" />
-                                                    <Setter Property="Foreground" Value="#64748B" />
+                                                    <Setter Property="Opacity" Value="0.58" />
+                                                    <Setter Property="Background" Value="{DynamicResource DisabledBgBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -573,7 +550,7 @@
                         </Border>
 
                         <!-- Iterative Selection Mode, Variety Preset & Seed -->
-                        <Border Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="10" Margin="0,0,0,10">
+                        <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <StackPanel>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -614,14 +591,14 @@
 
                                     <StackPanel Grid.Column="6" VerticalAlignment="Bottom">
                                         <TextBlock Text="{Binding LastUsedSeedText, StringFormat='Last Seed: {0}'}"
-                                                   Foreground="#475569"
+                                                   Foreground="{DynamicResource TextMutedBrush}"
                                                    FontSize="11"
                                                    FontFamily="Consolas"
                                                    Margin="0,0,0,5" />
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock Text="{Binding ActiveVarietyParametersSummary, StringFormat='Active Variety Parameters: {0}'}"
-                                           Foreground="#334155"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
                                            FontSize="11"
                                            FontFamily="Consolas"
                                            TextWrapping="Wrap"
@@ -655,27 +632,18 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                     <Button Content="Generate Reel"
                                             Command="{Binding GenerateReelCommand}"
+                                            Style="{StaticResource PrimaryButtonStyle}"
                                             Padding="16,8"
-                                            Margin="0,0,8,0"
-                                            Background="#2563EB"
-                                            Foreground="White"
-                                            BorderThickness="0"
-                                            FontWeight="SemiBold" />
+                                            Margin="0,0,8,0" />
                                     <Button Content="Regenerate Unlocked"
                                             Command="{Binding RegenerateUnlockedCommand}"
+                                            Style="{StaticResource TealButtonStyle}"
                                             Padding="14,8"
-                                            Margin="0,0,8,0"
-                                            Background="#0284C7"
-                                            Foreground="White"
-                                            BorderThickness="0"
-                                            FontWeight="SemiBold" />
+                                            Margin="0,0,8,0" />
                                     <Button Content="Cancel"
                                             Command="{Binding CancelOperationCommand}"
-                                            Padding="12,8"
-                                            Background="#DC2626"
-                                            Foreground="White"
-                                            BorderThickness="0"
-                                            FontWeight="SemiBold" />
+                                            Style="{StaticResource DangerButtonStyle}"
+                                            Padding="12,8" />
                                 </StackPanel>
                                 <CheckBox Content="Auto-render preview after generation"
                                           IsChecked="{Binding AutoRenderPreview}"
@@ -687,8 +655,8 @@
                         <ProgressBar Value="{Binding OperationProgressPercent, Mode=OneWay}"
                                      Minimum="0"
                                      Maximum="100"
-                                     Height="12"
-                                     Margin="0,0,0,4" />
+                                     Height="10"
+                                     Margin="0,0,0,6" />
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -696,18 +664,19 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Border Grid.Column="0"
-                                    Background="#F8FAFC"
-                                    BorderBrush="#CBD5E1"
+                                    Background="{DynamicResource InputBgBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
                                     BorderThickness="1"
-                                    CornerRadius="4"
-                                    Padding="6,4">
+                                    CornerRadius="6"
+                                    Padding="8,5">
                                 <TextBox Text="{Binding StatusText, Mode=OneWay}"
                                          IsReadOnly="True"
                                          TextWrapping="Wrap"
                                          BorderThickness="0"
                                          Background="Transparent"
-                                         Foreground="#1E293B"
+                                         Foreground="{DynamicResource TextSecondaryBrush}"
                                          FontWeight="Medium"
+                                         Padding="0"
                                          MaxHeight="120"
                                          VerticalScrollBarVisibility="Auto" />
                             </Border>
@@ -728,12 +697,12 @@
                             </Grid.ColumnDefinitions>
 
                             <!-- Timeline Slots Table -->
-                            <Border Grid.Column="0" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
+                            <Border Grid.Column="0" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
                                 <StackPanel>
                                     <TextBlock Text="{Binding TimelineSummaryText}"
                                                FontWeight="SemiBold"
                                                FontSize="12"
-                                               Foreground="#0F172A"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
                                                Margin="0,0,0,6" />
                                     <DataGrid ItemsSource="{Binding TimelineSlots}"
                                               SelectedItem="{Binding SelectedTimelineSlot, Mode=TwoWay}"
@@ -744,10 +713,10 @@
                                               GridLinesVisibility="Horizontal"
                                               Height="260">
                                         <DataGrid.RowStyle>
-                                            <Style TargetType="DataGridRow">
+                                            <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsOverflow}" Value="True">
-                                                        <Setter Property="Background" Value="#FEF3C7" />
+                                                        <Setter Property="Background" Value="{DynamicResource WarningTintBrush}" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -787,7 +756,7 @@
                             </Border>
 
                             <!-- Lightweight In-App Preview Player -->
-                            <Border Grid.Column="2" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8" Background="#0F172A">
+                            <Border Grid.Column="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Background="{DynamicResource TitleBarBrush}">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
@@ -796,23 +765,20 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
 
-                                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                                    <Grid Grid.Row="0" Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="In-App Preview (540p Temp)" Foreground="#F8FAFC" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="0" Text="In-App Preview (540p Temp)" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         <Button Grid.Column="1"
                                                 Content="Render Preview"
                                                 Command="{Binding RenderPreviewCommand}"
-                                                Padding="10,4"
-                                                Background="#2563EB"
-                                                Foreground="White"
-                                                BorderThickness="0"
-                                                FontWeight="SemiBold" />
+                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                Padding="10,4" />
                                     </Grid>
 
-                                    <Border Grid.Row="1" Background="#020617" CornerRadius="4">
+                                    <Border Grid.Row="1" Background="#000000" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
                                         <MediaElement x:Name="PreviewPlayer"
                                                       LoadedBehavior="Manual"
                                                       UnloadedBehavior="Close"
@@ -844,7 +810,7 @@
                                         <TextBlock x:Name="PreviewTimeLabel"
                                                    Grid.Column="1"
                                                    Text="00:00.0 / 00:00.0"
-                                                   Foreground="#CBD5E1"
+                                                   Foreground="{DynamicResource TextMutedBrush}"
                                                    FontFamily="Consolas"
                                                    FontSize="12"
                                                    HorizontalAlignment="Right"
@@ -861,8 +827,8 @@
                                         Command="{Binding CopyActivityLogCommand}"
                                         HorizontalAlignment="Right"
                                         Padding="10,4"
-                                        Margin="0,0,0,4" />
-                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#F8FAFC">
+                                        Margin="0,0,0,6" />
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Background="{DynamicResource InputBgBrush}">
                                     <ListBox ItemsSource="{Binding ActivityLogEntries}"
                                              Height="110"
                                              BorderThickness="0"
@@ -878,24 +844,78 @@
             </TabItem>
 
             <!-- ============================================================= -->
-            <!-- TAB 3: AI & MODEL SETTINGS, NETWORK MODELS & MASTER PROMPTS   -->
+            <!-- TAB 3: AI & MODEL SETTINGS, APPEARANCE & MASTER PROMPTS       -->
             <!-- ============================================================= -->
             <TabItem Header="AI &amp; Model Settings" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="18">
+                        <!-- Appearance & Dark Theme Selector -->
+                        <Border Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14"
+                                Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="340" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="Appearance — Dark Visual Theme"
+                                               FontSize="15"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Choose one of 5 eye-friendly dark palettes. Changes apply immediately across all windows, the audio waveform, and the offline User Guide without restarting."
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+
+                                <ComboBox Grid.Column="2"
+                                          VerticalAlignment="Center"
+                                          ItemsSource="{Binding AvailableThemes}"
+                                          SelectedItem="{Binding SelectedThemeOption, Mode=TwoWay}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <Border Width="11" Height="16" CornerRadius="2,0,0,2" Background="{Binding PreviewBgHex}" BorderBrush="#44FFFFFF" BorderThickness="1,1,0,1" />
+                                                    <Border Width="11" Height="16" Background="{Binding PreviewSurfaceHex}" BorderBrush="#44FFFFFF" BorderThickness="0,1,0,1" />
+                                                    <Border Width="11" Height="16" Background="{Binding PreviewAccentHex}" BorderBrush="#44FFFFFF" BorderThickness="0,1,0,1" />
+                                                    <Border Width="11" Height="16" CornerRadius="0,2,2,0" Background="{Binding PreviewSuccessHex}" BorderBrush="#44FFFFFF" BorderThickness="0,1,1,1" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+
                         <TextBlock Text="Local LM Studio, Network Models (OpenRouter) &amp; Preferred Module Models"
                                    FontSize="16"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,10" />
 
-                        <Border Background="#EFF6FF"
-                                BorderBrush="#BFDBFE"
+                        <Border Background="{DynamicResource AccentTintBrush}"
+                                BorderBrush="{DynamicResource AccentBorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="4"
-                                Padding="10"
+                                CornerRadius="8"
+                                Padding="12"
                                 Margin="0,0,0,14">
                             <TextBlock Text="Model Guard &amp; Online Safety: Local [LM Studio] models are auto-managed by Model Guard (/api/v1/models, /unload, /load) to protect GPU VRAM. Manually added [Online] models (e.g., OpenRouter) skip Model Guard and always ask for your confirmation before sending frames or text online. Models auto-refresh at startup while keeping your saved defaults."
-                                       Foreground="#1E3A8A"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
                                        TextWrapping="Wrap"
                                        FontSize="12" />
                         </Border>
@@ -926,28 +946,22 @@
                                     Margin="8,0,0,0" />
                         </Grid>
                         <TextBlock Text="{Binding TokenStatusSummary}"
-                                   Foreground="#475569"
+                                   Foreground="{DynamicResource TextMutedBrush}"
                                    FontSize="12"
                                    Margin="0,0,0,12" />
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
                             <Button Content="↻ Refresh Models (LM Studio + Network)"
                                     Command="{Binding RefreshAllModelsCommand}"
+                                    Style="{StaticResource TealButtonStyle}"
                                     Padding="16,8"
                                     Margin="0,0,10,0"
-                                    Background="#0F766E"
-                                    Foreground="White"
-                                    BorderThickness="0"
-                                    FontWeight="SemiBold"
                                     ToolTip="Re-fetch full model list from LM Studio and verify/refresh all configured network models." />
 
                             <Button Content="Save Settings &amp; Master Prompts"
                                     Command="{Binding SaveAiSettingsCommand}"
-                                    Padding="16,8"
-                                    Background="#2563EB"
-                                    Foreground="White"
-                                    BorderThickness="0"
-                                    FontWeight="SemiBold" />
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Padding="16,8" />
                         </StackPanel>
 
                         <Grid Margin="0,0,0,14">
@@ -978,10 +992,10 @@
                             </StackPanel>
                         </Grid>
 
-                        <Border Background="#F1F5F9"
-                                BorderBrush="#CBD5E1"
+                        <Border Background="{DynamicResource InputBgBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="4"
+                                CornerRadius="8"
                                 Padding="10"
                                 Margin="0,0,0,16">
                             <TextBox Text="{Binding SettingsStatusText, Mode=OneWay}"
@@ -989,7 +1003,8 @@
                                      TextWrapping="Wrap"
                                      BorderThickness="0"
                                      Background="Transparent"
-                                     Foreground="#1E293B" />
+                                     Foreground="{DynamicResource TextSecondaryBrush}"
+                                     Padding="0" />
                         </Border>
 
                         <!-- Network Models (OpenRouter / OpenAI-Compatible APIs) -->
@@ -1003,7 +1018,7 @@
                                            FontSize="15"
                                            FontWeight="SemiBold" />
                                 <TextBlock Text="Add independent remote model entries (Base URL + DPAPI-encrypted API Token + Model ID). Only manually added rows appear in the Module 1 / Module 2 dropdowns above. Use 'Fetch' + Filter to quickly find OpenRouter models ([Vision] indicates image support)."
-                                           Foreground="#475569"
+                                           Foreground="{DynamicResource TextMutedBrush}"
                                            FontSize="12"
                                            TextWrapping="Wrap"
                                            Margin="0,2,12,0" />
@@ -1011,28 +1026,25 @@
                             <Button Grid.Column="1"
                                     Content="+ Add Network Model"
                                     Command="{Binding AddNetworkModelCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}"
                                     VerticalAlignment="Top"
-                                    Padding="14,7"
-                                    Background="#0284C7"
-                                    Foreground="White"
-                                    BorderThickness="0"
-                                    FontWeight="SemiBold" />
+                                    Padding="14,7" />
                         </Grid>
 
-                        <Border BorderBrush="#CBD5E1"
+                        <Border BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="5"
+                                CornerRadius="8"
                                 Padding="10"
                                 Margin="0,0,0,16"
-                                Background="#F8FAFC">
+                                Background="{DynamicResource SurfaceAltBrush}">
                             <StackPanel>
                                 <ItemsControl ItemsSource="{Binding NetworkModels}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Border Background="#FFFFFF"
-                                                    BorderBrush="#CBD5E1"
+                                            <Border Background="{DynamicResource SurfaceBrush}"
+                                                    BorderBrush="{DynamicResource BorderStrongBrush}"
                                                     BorderThickness="1"
-                                                    CornerRadius="4"
+                                                    CornerRadius="6"
                                                     Padding="10"
                                                     Margin="0,0,0,8">
                                                 <StackPanel>
@@ -1049,20 +1061,20 @@
                                                         </Grid.ColumnDefinitions>
 
                                                         <StackPanel Grid.Column="0">
-                                                            <TextBlock Text="Label (optional)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="Label (optional)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}"
                                                                      Padding="6,5"
                                                                      ToolTip="Optional friendly name shown in Module 1 &amp; Module 2 dropdowns." />
                                                         </StackPanel>
 
                                                         <StackPanel Grid.Column="2">
-                                                            <TextBlock Text="Base URL (e.g., https://openrouter.ai/api/v1)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="Base URL (e.g., https://openrouter.ai/api/v1)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <TextBox Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}"
                                                                      Padding="6,5" />
                                                         </StackPanel>
 
                                                         <StackPanel Grid.Column="4">
-                                                            <TextBlock Text="API Token (DPAPI encrypted)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="API Token (DPAPI encrypted)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <PasswordBox Padding="6,5"
                                                                          Loaded="OnNetworkTokenPasswordBoxLoaded"
                                                                          PasswordChanged="OnNetworkTokenPasswordChanged" />
@@ -1073,9 +1085,9 @@
                                                                 Command="{Binding RemoveCommand}"
                                                                 VerticalAlignment="Bottom"
                                                                 Padding="10,6"
-                                                                Background="#FEE2E2"
-                                                                Foreground="#991B1B"
-                                                                BorderBrush="#FCA5A5" />
+                                                                Background="{DynamicResource DangerTintBrush}"
+                                                                Foreground="{DynamicResource DangerBrush}"
+                                                                BorderBrush="{DynamicResource DangerBorderBrush}" />
                                                     </Grid>
 
                                                     <!-- Row 2: Model ID (editable), Filter, Catalog Picker, Fetch -->
@@ -1091,7 +1103,7 @@
                                                         </Grid.ColumnDefinitions>
 
                                                         <StackPanel Grid.Column="0">
-                                                            <TextBlock Text="Model ID (type directly or pick from catalog)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="Model ID (type directly or pick from catalog)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <TextBox Text="{Binding ModelId, UpdateSourceTrigger=PropertyChanged}"
                                                                      Padding="6,5"
                                                                      FontFamily="Consolas"
@@ -1099,14 +1111,14 @@
                                                         </StackPanel>
 
                                                         <StackPanel Grid.Column="2">
-                                                            <TextBlock Text="Filter catalog" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="Filter catalog" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <TextBox Text="{Binding ModelFilterText, UpdateSourceTrigger=PropertyChanged}"
                                                                      Padding="6,5"
                                                                      ToolTip="Type e.g. gemini, claude, qwen, or vision to filter fetched models." />
                                                         </StackPanel>
 
                                                         <StackPanel Grid.Column="4">
-                                                            <TextBlock Text="Pick from fetched catalog" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBlock Text="Pick from fetched catalog" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
                                                             <ComboBox ItemsSource="{Binding FilteredCatalogModels}"
                                                                       SelectedItem="{Binding SelectedCatalogModel, Mode=TwoWay}"
                                                                       DisplayMemberPath="PickerLabel"
@@ -1116,19 +1128,16 @@
                                                         <Button Grid.Column="6"
                                                                 Content="Fetch"
                                                                 Command="{Binding FetchModelsCommand}"
+                                                                Style="{StaticResource TealButtonStyle}"
                                                                 VerticalAlignment="Bottom"
                                                                 Padding="12,6"
-                                                                Background="#0F766E"
-                                                                Foreground="White"
-                                                                BorderThickness="0"
-                                                                FontWeight="SemiBold"
                                                                 ToolTip="Query GET /models from this endpoint to browse and verify models." />
                                                     </Grid>
 
                                                     <!-- Row 3: Per-row status -->
                                                     <TextBlock Text="{Binding StatusText}"
                                                                FontSize="11"
-                                                               Foreground="#475569"
+                                                               Foreground="{DynamicResource TextMutedBrush}"
                                                                TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Border>
@@ -1137,7 +1146,7 @@
                                 </ItemsControl>
 
                                 <TextBlock Text="No network models configured yet. Click '+ Add Network Model' above to add an OpenRouter or other OpenAI-compatible remote model."
-                                           Foreground="#64748B"
+                                           Foreground="{DynamicResource TextMutedBrush}"
                                            FontSize="12"
                                            FontStyle="Italic">
                                     <TextBlock.Style>
@@ -1160,12 +1169,12 @@
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,4" />
                         <TextBlock Text="Customize temperature (e.g., 0.2 / 0.3 / 0.4 / 0.5, range 0.0-1.5), mini-pool size (2-8 clips), clip slice policy, and previous-run avoidance for the 4 levels selectable in Reel Builder. Click 'Save Settings &amp; Master Prompts' to persist."
-                                   Foreground="#475569"
+                                   Foreground="{DynamicResource TextMutedBrush}"
                                    FontSize="12"
                                    TextWrapping="Wrap"
                                    Margin="0,0,0,8" />
 
-                        <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8" Margin="0,0,0,16" Background="#FFFFFF">
+                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,16" Background="{DynamicResource SurfaceAltBrush}">
                             <StackPanel>
                                 <DataGrid ItemsSource="{Binding VarietyPresets}"
                                           AutoGenerateColumns="False"
@@ -1205,13 +1214,13 @@
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,4" />
                         <TextBlock Text="Keep required JSON field names intact when customizing prompts so automated sidecar and timeline parsing remain deterministic. Click 'Save Settings &amp; Master Prompts' to persist changes."
-                                   Foreground="#475569"
+                                   Foreground="{DynamicResource TextMutedBrush}"
                                    FontSize="12"
                                    TextWrapping="Wrap"
                                    Margin="0,0,0,10" />
 
                         <Expander Header="Module 1 — Frame Analysis Master Prompt" IsExpanded="False" Margin="0,0,0,8">
-                            <StackPanel Margin="8,6,0,4">
+                            <StackPanel Margin="0,4,0,0">
                                 <TextBox Text="{Binding FrameAnalysisMasterPrompt, UpdateSourceTrigger=PropertyChanged}"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
@@ -1229,7 +1238,7 @@
                         </Expander>
 
                         <Expander Header="Module 1 — Clip Summary Master Prompt" IsExpanded="False" Margin="0,0,0,8">
-                            <StackPanel Margin="8,6,0,4">
+                            <StackPanel Margin="0,4,0,0">
                                 <TextBox Text="{Binding ClipSummaryMasterPrompt, UpdateSourceTrigger=PropertyChanged}"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
@@ -1247,7 +1256,7 @@
                         </Expander>
 
                         <Expander Header="Module 2 — Reel Assembly Master Prompt" IsExpanded="False" Margin="0,0,0,16">
-                            <StackPanel Margin="8,6,0,4">
+                            <StackPanel Margin="0,4,0,0">
                                 <TextBox Text="{Binding ReelAssemblyMasterPrompt, UpdateSourceTrigger=PropertyChanged}"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
@@ -1265,24 +1274,24 @@
                         </Expander>
 
                         <!-- Companion Local Toolchain Summary -->
-                        <Border Background="#FFFFFF"
-                                BorderBrush="#E2E8F0"
+                        <Border Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="6"
+                                CornerRadius="8"
                                 Padding="14">
                             <StackPanel>
                                 <TextBlock Text="Local Companion Tools &amp; Storage Paths"
                                            FontWeight="SemiBold"
                                            Margin="0,0,0,6" />
                                 <TextBlock Text="{Binding LocalSettingsFilePath, StringFormat='Local Settings File (Outside Git): {0}'}"
-                                           Foreground="#334155"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
                                            TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding Settings.FfmpegPath, StringFormat='FFmpeg Binary: {0}'}"
-                                           Foreground="#334155" />
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                                 <TextBlock Text="{Binding Settings.FfprobePath, StringFormat='FFprobe Binary: {0}'}"
-                                           Foreground="#334155" />
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                                 <TextBlock Text="{Binding Settings.PythonExecutablePath, StringFormat='Python AAF Bridge Runtime: {0}'}"
-                                           Foreground="#334155" />
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                                 <Grid Margin="0,8,0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -1291,20 +1300,18 @@
                                     <Button Grid.Column="0"
                                             Content="Check Python / pyaaf2"
                                             Command="{Binding CheckAafEnvironmentCommand}"
+                                            Style="{StaticResource TealButtonStyle}"
                                             Padding="12,5"
                                             Margin="0,0,10,0"
-                                            VerticalAlignment="Top"
-                                            Background="#0F766E"
-                                            Foreground="White"
-                                            BorderThickness="0"
-                                            FontWeight="SemiBold" />
+                                            VerticalAlignment="Top" />
                                     <TextBox Grid.Column="1"
                                              Text="{Binding AafEnvironmentStatusText, Mode=OneWay}"
                                              IsReadOnly="True"
                                              BorderThickness="0"
                                              Background="Transparent"
                                              VerticalAlignment="Center"
-                                             Foreground="#1E293B"
+                                             Foreground="{DynamicResource TextSecondaryBrush}"
+                                             Padding="0"
                                              TextWrapping="Wrap" />
                                 </Grid>
                             </StackPanel>

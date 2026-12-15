@@ -7,7 +7,7 @@
         MinWidth="760"
         MinHeight="520"
         WindowStartupLocation="CenterScreen"
-        Background="#F8FAFC">
+        Background="{DynamicResource AppBgBrush}">
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -17,10 +17,10 @@
 
         <!-- Top Toolbar: Language Switcher + In-Document Search -->
         <Border Grid.Row="0"
-                Background="#FFFFFF"
-                BorderBrush="#CBD5E1"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1"
-                CornerRadius="6"
+                CornerRadius="8"
                 Padding="12,8"
                 Margin="0,0,0,10">
             <Grid>
@@ -35,7 +35,7 @@
                     <TextBlock Text="Language / Język:"
                                VerticalAlignment="Center"
                                FontWeight="SemiBold"
-                               Foreground="#334155"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
                                Margin="0,0,8,0" />
                     <Button x:Name="PolishButton"
                             Content="Polski (PL)"
@@ -55,7 +55,7 @@
                     <TextBlock x:Name="SearchLabel"
                                Text="Szukaj:"
                                VerticalAlignment="Center"
-                               Foreground="#475569"
+                               Foreground="{DynamicResource TextMutedBrush}"
                                Margin="0,0,6,0" />
                     <TextBox x:Name="SearchTextBox"
                              Width="220"
@@ -89,7 +89,7 @@
                                MinWidth="64"
                                TextAlignment="Right"
                                VerticalAlignment="Center"
-                               Foreground="#475569"
+                               Foreground="{DynamicResource TextMutedBrush}"
                                FontSize="12"
                                Margin="8,0,0,0" />
                 </StackPanel>
@@ -100,14 +100,14 @@
         <Border x:Name="ErrorBanner"
                 Grid.Row="1"
                 Visibility="Collapsed"
-                Background="#FEF2F2"
-                BorderBrush="#FECACA"
+                Background="{DynamicResource DangerTintBrush}"
+                BorderBrush="{DynamicResource DangerBorderBrush}"
                 BorderThickness="1"
-                CornerRadius="6"
+                CornerRadius="8"
                 Padding="12,8"
                 Margin="0,0,0,10">
             <TextBlock x:Name="ErrorMessageText"
-                       Foreground="#991B1B"
+                       Foreground="{DynamicResource DangerBrush}"
                        TextWrapping="Wrap" />
         </Border>
 
@@ -121,10 +121,10 @@
 
             <!-- Table of Contents Sidebar -->
             <Border Grid.Column="0"
-                    Background="#FFFFFF"
-                    BorderBrush="#CBD5E1"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="6"
+                    CornerRadius="8"
                     Padding="8">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -136,7 +136,7 @@
                                Text="Spis treści"
                                FontWeight="Bold"
                                FontSize="13.5"
-                               Foreground="#0F172A"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
                                Margin="4,2,4,8" />
                     <ListBox x:Name="TocListBox"
                              Grid.Row="1"
@@ -150,7 +150,7 @@
                                            Margin="{Binding Indentation}"
                                            FontWeight="{Binding DisplayWeight}"
                                            FontSize="12.5"
-                                           Foreground="#1E293B"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
                                            TextWrapping="Wrap" />
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -166,15 +166,16 @@
 
             <!-- Markdown FlowDocument Viewer -->
             <Border Grid.Column="2"
-                    Background="#FFFFFF"
-                    BorderBrush="#CBD5E1"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="6">
+                    CornerRadius="8">
                 <FlowDocumentScrollViewer x:Name="DocumentViewer"
-                                          IsToolBarVisible="True"
+                                          IsToolBarVisible="False"
                                           VerticalScrollBarVisibility="Auto"
                                           HorizontalScrollBarVisibility="Disabled"
-                                          Background="#FFFFFF" />
+                                          Background="{DynamicResource SurfaceBrush}"
+                                          Foreground="{DynamicResource TextPrimaryBrush}" />
             </Border>
         </Grid>
     </Grid>

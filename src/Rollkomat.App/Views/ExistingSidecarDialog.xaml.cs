@@ -1,5 +1,6 @@
 using System.Windows;
 using Rollkomat.App.Services;
+using Rollkomat.App.Themes;
 
 namespace Rollkomat.App.Views;
 
@@ -11,6 +12,7 @@ public partial class ExistingSidecarDialog : Window
     public ExistingSidecarDialog(int existingSidecarCount, int totalClipCount)
     {
         InitializeComponent();
+        WindowChromeHelper.EnableDarkTitleBar(this);
 
         MessageText.Text =
             $"Found {existingSidecarCount} clip(s) that already have a '.rollkomat.json' sidecar description " +

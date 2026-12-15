@@ -6,37 +6,34 @@
         SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
-        Background="#F8FAFC">
+        Background="{DynamicResource AppBgBrush}">
     <StackPanel Margin="20">
         <TextBlock Text="Existing Video Descriptions Found"
                    FontSize="16"
                    FontWeight="SemiBold"
-                   Foreground="#0F172A"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
                    Margin="0,0,0,10" />
 
         <TextBlock x:Name="MessageText"
                    TextWrapping="Wrap"
-                   Foreground="#334155"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
                    Margin="0,0,0,18" />
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Skip Existing"
                     Click="OnSkipClicked"
                     IsDefault="True"
+                    Style="{StaticResource PrimaryButtonStyle}"
                     Padding="14,7"
-                    Margin="0,0,8,0"
-                    Background="#2563EB"
-                    Foreground="White"
-                    BorderThickness="0"
-                    FontWeight="SemiBold" />
+                    Margin="0,0,8,0" />
 
             <Button Content="Overwrite All"
                     Click="OnOverwriteClicked"
                     Padding="14,7"
                     Margin="0,0,8,0"
-                    Background="#D97706"
-                    Foreground="White"
-                    BorderThickness="0"
+                    Background="{DynamicResource WarningBrush}"
+                    Foreground="{DynamicResource TextOnAccentBrush}"
+                    BorderBrush="{DynamicResource WarningBrush}"
                     FontWeight="SemiBold" />
 
             <Button Content="Cancel"

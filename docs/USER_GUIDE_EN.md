@@ -49,8 +49,9 @@ This script verifies or installs **FFmpeg/FFprobe** (via `winget`) and creates t
 
 ## 3. `AI & Model Settings` Tab — LM Studio, Network Models & VRAM Protection
 
-In **AI & Model Settings**, configure your local LM Studio backend and optional remote OpenAI-compatible network models (such as **OpenRouter**):
+In **AI & Model Settings**, configure the application's dark visual theme, your local LM Studio backend, and optional remote OpenAI-compatible network models (such as **OpenRouter**):
 
+- **Appearance — Dark Visual Theme (5 Dark Themes):** At the top of the tab, switch live at any time between 5 modern, eye-friendly dark palettes: **1. Studio Slate** *(default neutral NLE graphite)*, **2. Midnight Amber** *(warm charcoal + amber gold for low blue light)*, **3. Nordic Dusk** *(matte blue-grey with soft contrast)*, **4. Fluent Obsidian** *(layered Windows 11 dark style)*, and **5. Forest Moss** *(organic charcoal + soothing sage green)*. Switching applies **immediately without restarting** across all windows (including native Windows dark title bars, the audio waveform, and any open `? User Guide` window) and is automatically saved in `%LocalAppData%\Rollkomat\local-settings.json`.
 - **Base URL (LM Studio):** Local server URL, defaulting to `http://localhost:1234/v1` (or `http://127.0.0.1:1234`).
 - **LM Studio API Bearer Token (optional):** If you enabled authentication in LM Studio, paste your token here. It is stored **outside Git** in `%LocalAppData%\Rollkomat\local-settings.json`, encrypted with **Windows DPAPI** (scoped to your current Windows user). Leave blank if LM Studio auth is disabled.
 - **Startup Auto-Refresh & `↻ Refresh Models`:** When Rollkomat launches, it silently queries LM Studio (`GET /api/v1/models` with `GET /v1/models` fallback) and verifies any configured network models in the background without blocking startup or overwriting your saved default selections. If LM Studio was closed when Rollkomat started, click **`↻ Refresh Models (LM Studio + Network)`** after starting LM Studio.

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;
+using Rollkomat.App.Themes;
 
 namespace Rollkomat.App.Services;
 
@@ -40,18 +41,31 @@ public static class MarkdownFlowDocumentRenderer
     private static readonly Regex UnorderedListRegex = new(@"^\s*[-*+]\s+(.*)$", RegexOptions.Compiled);
     private static readonly Regex TableSeparatorCellRegex = new(@"^:?-{3,}:?$", RegexOptions.Compiled);
 
-    private static readonly Brush HeadingBrush = FreezeBrush("#0F172A");
-    private static readonly Brush BodyBrush = FreezeBrush("#1E293B");
-    private static readonly Brush MutedBrush = FreezeBrush("#64748B");
-    private static readonly Brush DividerBrush = FreezeBrush("#CBD5E1");
-    private static readonly Brush CodeBackgroundBrush = FreezeBrush("#F1F5F9");
-    private static readonly Brush CodeBorderBrush = FreezeBrush("#CBD5E1");
-    private static readonly Brush InlineCodeBackgroundBrush = FreezeBrush("#E2E8F0");
-    private static readonly Brush QuoteBackgroundBrush = FreezeBrush("#EFF6FF");
-    private static readonly Brush QuoteBorderBrush = FreezeBrush("#2563EB");
-    private static readonly Brush TableHeaderBackgroundBrush = FreezeBrush("#E2E8F0");
-    private static readonly Brush TableStripeBackgroundBrush = FreezeBrush("#F8FAFC");
-    private static readonly Brush LinkBrush = FreezeBrush("#1D4ED8");
+    private static readonly Brush FallbackHeadingBrush = FreezeBrush("#E6E8EC");
+    private static readonly Brush FallbackBodyBrush = FreezeBrush("#C3C8D2");
+    private static readonly Brush FallbackMutedBrush = FreezeBrush("#9AA1AE");
+    private static readonly Brush FallbackDividerBrush = FreezeBrush("#2E323A");
+    private static readonly Brush FallbackCodeBackgroundBrush = FreezeBrush("#17191D");
+    private static readonly Brush FallbackCodeBorderBrush = FreezeBrush("#2E323A");
+    private static readonly Brush FallbackInlineCodeBackgroundBrush = FreezeBrush("#24272D");
+    private static readonly Brush FallbackQuoteBackgroundBrush = FreezeBrush("#1A2436");
+    private static readonly Brush FallbackQuoteBorderBrush = FreezeBrush("#4C8BF5");
+    private static readonly Brush FallbackTableHeaderBackgroundBrush = FreezeBrush("#24272D");
+    private static readonly Brush FallbackTableStripeBackgroundBrush = FreezeBrush("#191B1F");
+    private static readonly Brush FallbackLinkBrush = FreezeBrush("#4C8BF5");
+
+    private static Brush HeadingBrush => ThemeManager.GetBrush("TextPrimaryBrush", FallbackHeadingBrush);
+    private static Brush BodyBrush => ThemeManager.GetBrush("TextSecondaryBrush", FallbackBodyBrush);
+    private static Brush MutedBrush => ThemeManager.GetBrush("TextMutedBrush", FallbackMutedBrush);
+    private static Brush DividerBrush => ThemeManager.GetBrush("BorderBrush", FallbackDividerBrush);
+    private static Brush CodeBackgroundBrush => ThemeManager.GetBrush("InputBgBrush", FallbackCodeBackgroundBrush);
+    private static Brush CodeBorderBrush => ThemeManager.GetBrush("BorderBrush", FallbackCodeBorderBrush);
+    private static Brush InlineCodeBackgroundBrush => ThemeManager.GetBrush("SurfaceAltBrush", FallbackInlineCodeBackgroundBrush);
+    private static Brush QuoteBackgroundBrush => ThemeManager.GetBrush("AccentTintBrush", FallbackQuoteBackgroundBrush);
+    private static Brush QuoteBorderBrush => ThemeManager.GetBrush("AccentBrush", FallbackQuoteBorderBrush);
+    private static Brush TableHeaderBackgroundBrush => ThemeManager.GetBrush("SurfaceAltBrush", FallbackTableHeaderBackgroundBrush);
+    private static Brush TableStripeBackgroundBrush => ThemeManager.GetBrush("RowAltBgBrush", FallbackTableStripeBackgroundBrush);
+    private static Brush LinkBrush => ThemeManager.GetBrush("AccentBrush", FallbackLinkBrush);
 
     private static readonly FontFamily BodyFont = new("Segoe UI");
     private static readonly FontFamily MonoFont = new("Consolas");

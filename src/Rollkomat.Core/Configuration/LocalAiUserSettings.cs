@@ -19,7 +19,8 @@ public sealed record LocalAiUserSettings(
     IReadOnlyList<ReelVarietyPreset>? VarietyPresets = null,
     IReadOnlyList<NetworkModelProfile>? NetworkModels = null,
     string Module1NetworkProfileId = "",
-    string Module2NetworkProfileId = "")
+    string Module2NetworkProfileId = "",
+    AppTheme SelectedTheme = AppTheme.StudioSlate)
 {
     /// <summary>
     /// True when a non-whitespace Bearer token is configured and should be sent as an Authorization header.

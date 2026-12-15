@@ -7,7 +7,7 @@
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResizeWithGrip"
-        Background="#FFFFFF">
+        Background="{DynamicResource AppBgBrush}">
     <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -21,36 +21,38 @@
                    Text="Export Completed Successfully"
                    FontSize="17"
                    FontWeight="Bold"
-                   Foreground="#15803D"
+                   Foreground="{DynamicResource SuccessBrush}"
                    Margin="0,0,0,8" />
 
         <TextBlock x:Name="SummaryMessageText"
                    Grid.Row="1"
                    TextWrapping="Wrap"
-                   Foreground="#0F172A"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
                    FontWeight="Medium"
                    Margin="0,0,0,10" />
 
         <Border Grid.Row="2"
-                Background="#F8FAFC"
-                BorderBrush="#CBD5E1"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1"
-                CornerRadius="4"
-                Padding="10"
+                CornerRadius="8"
+                Padding="12"
                 Margin="0,0,0,12">
             <StackPanel>
-                <TextBlock Text="Exported File Path:" FontWeight="SemiBold" FontSize="12" Foreground="#475569" />
+                <TextBlock Text="Exported File Path:" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
                 <TextBox x:Name="OutputPathBox"
                          IsReadOnly="True"
                          BorderThickness="0"
                          Background="Transparent"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
                          FontFamily="Consolas"
                          FontSize="12"
                          TextWrapping="Wrap"
-                         Margin="0,2,0,6" />
+                         Padding="0"
+                         Margin="0,4,0,6" />
                 <TextBlock x:Name="StatsText"
                            FontSize="12"
-                           Foreground="#334155" />
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
             </StackPanel>
         </Border>
 
@@ -58,16 +60,16 @@
             <TextBlock Text="Format Notes &amp; Advisories:"
                        FontWeight="SemiBold"
                        FontSize="12"
-                       Foreground="#475569"
-                       Margin="0,0,0,4" />
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       Margin="0,0,0,6" />
             <ListBox x:Name="WarningsListBox"
                      MaxHeight="170"
-                     BorderBrush="#CBD5E1"
-                     Background="#FFFBEB"
+                     BorderBrush="{DynamicResource WarningBorderBrush}"
+                     Background="{DynamicResource WarningTintBrush}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Padding="2,3" Foreground="#78350F" />
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Padding="2,3" Foreground="{DynamicResource WarningBrush}" />
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>
@@ -76,12 +78,9 @@
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Open Export Folder"
                     Click="OnOpenFolderClick"
+                    Style="{StaticResource PrimaryButtonStyle}"
                     Padding="14,7"
-                    Margin="0,0,10,0"
-                    Background="#2563EB"
-                    Foreground="White"
-                    BorderThickness="0"
-                    FontWeight="SemiBold" />
+                    Margin="0,0,10,0" />
 
             <Button Content="Close"
                     IsDefault="True"
