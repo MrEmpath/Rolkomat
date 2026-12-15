@@ -1,0 +1,47 @@
+<Window x:Class="Rollkomat.App.Views.OverflowExportDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Overflow Slots Detected Before Export"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="#FFFFFF">
+    <StackPanel Margin="20">
+        <TextBlock Text="Timeline Contains Unremoved [Overflow] Slots"
+                   FontSize="16"
+                   FontWeight="Bold"
+                   Foreground="#0F172A"
+                   Margin="0,0,0,8" />
+
+        <TextBlock x:Name="SummaryTextBlock"
+                   TextWrapping="Wrap"
+                   Foreground="#334155"
+                   Margin="0,0,0,16" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Export All (Include Overflow)"
+                    Click="OnExportAllClick"
+                    Padding="12,7"
+                    Margin="0,0,8,0"
+                    Background="#2563EB"
+                    Foreground="White"
+                    BorderThickness="0"
+                    FontWeight="SemiBold" />
+
+            <Button Content="Skip Overflow Slots"
+                    Click="OnSkipOverflowClick"
+                    Padding="12,7"
+                    Margin="0,0,8,0"
+                    Background="#0F766E"
+                    Foreground="White"
+                    BorderThickness="0"
+                    FontWeight="SemiBold" />
+
+            <Button Content="Cancel"
+                    IsCancel="True"
+                    Click="OnCancelClick"
+                    Padding="12,7" />
+        </StackPanel>
+    </StackPanel>
+</Window>

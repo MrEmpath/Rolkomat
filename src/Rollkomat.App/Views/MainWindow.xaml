@@ -181,7 +181,7 @@
             </TabItem>
 
             <!-- ============================================================= -->
-            <!-- TAB 2: MODULE 2 REEL BUILDER (STAGE 2A)                       -->
+            <!-- TAB 2: MODULE 2 REEL BUILDER (STAGE 2A & 2B)                  -->
             <!-- ============================================================= -->
             <TabItem Header="Module 2: Reel Builder" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -214,10 +214,14 @@
                                         Command="{Binding LoadProjectCommand}"
                                         Padding="12,6"
                                         Margin="0,0,8,0" />
-                                <Button Content="{Binding ExportStage2BLabel}"
-                                        IsEnabled="False"
-                                        ToolTip="Full VEGAS Pro 19 EDL, XML, and AAF exporters arrive in Stage 2B using this saved project timeline."
-                                        Padding="12,6" />
+                                <Button Content="{Binding ExportButtonLabel}"
+                                        Command="{Binding ExportTimelineCommand}"
+                                        ToolTip="Export the current timeline to VEGAS Pro 19 without modifying any source media."
+                                        Padding="14,6"
+                                        Background="#15803D"
+                                        Foreground="White"
+                                        BorderThickness="0"
+                                        FontWeight="SemiBold" />
                             </StackPanel>
                         </Grid>
 
@@ -269,7 +273,8 @@
                                     <StackPanel Grid.Column="8">
                                         <TextBlock Text="VEGAS Export Format" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,3" />
                                         <ComboBox ItemsSource="{Binding AvailableExportFormats}"
-                                                  SelectedItem="{Binding SelectedExportFormat}"
+                                                  SelectedItem="{Binding SelectedExportFormatOption}"
+                                                  DisplayMemberPath="DisplayName"
                                                   Padding="5,4" />
                                     </StackPanel>
                                 </Grid>
@@ -885,6 +890,27 @@
                                            Foreground="#334155" />
                                 <TextBlock Text="{Binding Settings.PythonExecutablePath, StringFormat='Python AAF Bridge Runtime: {0}'}"
                                            Foreground="#334155" />
+                                <Grid Margin="0,8,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0"
+                                            Content="Check Python / pyaaf2"
+                                            Command="{Binding CheckAafEnvironmentCommand}"
+                                            Padding="12,5"
+                                            Margin="0,0,10,0"
+                                            VerticalAlignment="Top"
+                                            Background="#0F766E"
+                                            Foreground="White"
+                                            BorderThickness="0"
+                                            FontWeight="SemiBold" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding AafEnvironmentStatusText}"
+                                               VerticalAlignment="Center"
+                                               Foreground="#1E293B"
+                                               TextWrapping="Wrap" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </StackPanel>

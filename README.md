@@ -47,16 +47,16 @@ To verify `pyaaf2` manually at any time:
    - Enter your local server Base URL (default: `http://localhost:1234/v1` or `http://127.0.0.1:1234`).
    - Optionally enter your **API Bearer Token** (stored encrypted via **Windows DPAPI** in `%LocalAppData%\Rollkomat\local-settings.json`, strictly outside Git; leave blank when LM Studio authentication is disabled).
    - Click **Test Connection & Load Models** (queries LM Studio `/api/v1/models` with `/v1/models` fallback) to pick your preferred **Module 1 (Video Analysis / Vision)** model and optional **Module 2 (Reel Assembly / Text)** model. Before either module runs, Rollkomat's **Model Guard** automatically checks loaded instances, unloads conflicting models to protect GPU VRAM, and loads the module's preferred model.
-   - Optionally customize the built-in **Master Skill Prompts** (Module 1 Frame Analysis, Module 1 Clip Summary, Module 2 Reel Assembly) or restore defaults at any time, then click **Save Settings & Master Prompts**.
+   - Optionally customize the built-in **Master Skill Prompts** (Module 1 Frame Analysis, Module 1 Clip Summary, Module 2 Reel Assembly) or restore defaults at any time, click **Check Python / pyaaf2** to verify local binary AAF support, and click **Save Settings & Master Prompts**.
 5. In the **Module 1: Video Scanner** tab:
    - Choose a folder of HD/4K clips (supports `.mp4`, `.mov`, `.mkv`, `.avi`, `.mts`, `.m2ts`, `.mxf`, `.wmv`, including **H.264** and **H.265/HEVC**, with subfolder scanning enabled by default).
    - Enter your scanning prompt, pick a sampling preset (**Fast**, **Balanced**, **Detailed**, or custom interval/max frames), and click **Start Scan**.
    - If existing `.rollkomat.json` files are detected, choose **Skip Existing**, **Overwrite All**, or **Cancel**. Uniform English v1.0 sidecar files (`<clip>.rollkomat.json`) are saved atomically beside each video clip without touching source media.
-6. In the **Module 2: Reel Builder** tab (Stage 2A):
-   - Configure Resolution (`1080p` / `4K`), Orientation (`9:16` / `16:9`), FPS (`23.976`–`60`), Frame Scaling (`Fill` / `Fit`), Target Duration, Minimum Clip Repeat Gap, target VEGAS export format (`EDL` / `XML` / `AAF` ready for Stage 2B), and original clip audio muting (muted in preview while preserving original tracks for VEGAS Pro 19).
+6. In the **Module 2: Reel Builder** tab:
+   - Configure Resolution (`1080p` / `4K`), Orientation (`9:16` / `16:9`), FPS (`23.976`–`60`), Frame Scaling (`Fill` / `Fit`), Target Duration, Minimum Clip Repeat Gap, VEGAS Pro 19 export format (**FCP7/Premiere XML `.xml`**, **VEGAS Pro Text EDL `.txt`**, **CMX 3600 EDL `.edl`**, or **AAF `.aaf`**), and original clip audio muting (muted in preview while preserving muted original tracks in export for VEGAS Pro 19).
    - Add scanned clips, unanalyzed clips, folders, or still images (`.jpg`, `.jpeg`, `.png`, `.bmp`) via buttons or Windows Explorer **Drag & Drop**. Unanalyzed video clips appear grayed-out and prompt for on-demand Module 1 analysis. Mark required items with **Required** (`Must-include`) and optionally set still-image durations and `Start`/`End` placement.
    - Optionally load an `.mp3` track, set `Audio Start`, click **Detect BPM** (100% local via FFmpeg + C# DSP) or override BPM / `Beat Offset` manually, and choose a cut cadence (`AI Mode` or `1`–`128` beats).
-   - Enter your assembly prompt and click **Generate Reel** (with overflow warning + `[Overflow]` slots for manual deletion when `Must-include` count exceeds target slots). Lock approved slots, remove unwanted slots, click **Regenerate Unlocked**, watch the 540p temporary preview in the embedded player (click any timeline row to seek), and use **Save Project (.rkmproj)** / **Load Project** to store project state separately from source media.
+   - Enter your assembly prompt and click **Generate Reel** (with overflow warning + `[Overflow]` slots for manual deletion when `Must-include` count exceeds target slots). Lock approved slots, remove unwanted slots, click **Regenerate Unlocked**, watch the 540p temporary preview in the embedded player (click any timeline row to seek), save/load standalone `.rkmproj` files, and click **Export to VEGAS Pro 19** to generate your timeline (with `[Overflow]` Include/Skip/Cancel prompt, post-export summary report, and **Open Export Folder**).
 
 ### Command-Line Build Check
 
@@ -80,8 +80,8 @@ Rollkomat/
 ├── .gitignore                      # Git exclusion patterns
 ├── .agents/                        # 6 specialized AI agent definitions
 ├── src/
-│   ├── Rollkomat.Core/             # Pure .NET 10 domain, settings, validation, FFmpeg media/BPM/preview, AI Model Guard, scanner & Module 2 assembly engine
-│   └── Rollkomat.App/              # WPF desktop UI (MVVM), Module 1 & Module 2 Reel Builder, preview player, DPAPI token protector, dialogs & appsettings.json
+│   ├── Rollkomat.Core/             # Pure .NET 10 domain, settings, validation, FFmpeg media/BPM/preview, AI Model Guard, scanner, Module 2 assembly & VEGAS 19 exporters (XML/VEGAS EDL/CMX 3600/AAF)
+│   └── Rollkomat.App/              # WPF desktop UI (MVVM), Module 1 & Module 2 Reel Builder, preview player, export dialogs, DPAPI token protector & appsettings.json
 ├── tools/                          # Python AAF export bridge (requirements.txt, aaf_bridge.py)
 └── scripts/                        # Local companion tool setup (setup-tools.ps1)
 ```

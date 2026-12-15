@@ -8,7 +8,9 @@ using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain;
 using Rollkomat.Core.Domain.Assembly;
+using Rollkomat.Core.Domain.Export;
 using Rollkomat.Core.Domain.Scanning;
+using Rollkomat.Core.Export;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
 using Rollkomat.Core.Validation;
@@ -26,10 +28,16 @@ public sealed record FrameRateOption(SupportedFrameRate Value, string DisplayNam
 public sealed record CutCadenceOption(CutCadenceMode Value, string DisplayName);
 
 /// <summary>
-/// ViewModel for the Module 2: Reel Builder workspace (Stage 2A):
+/// Display wrapper for ExportFormat entries in WPF ComboBox bindings.
+/// </summary>
+public sealed record ExportFormatOption(ExportFormat Value, string DisplayName);
+
+/// <summary>
+/// ViewModel for the Module 2: Reel Builder workspace (Stage 2A &amp; Stage 2B):
 /// project configuration, Drag &amp; Drop workspace with grayed-out unanalyzed clips + on-demand scanning,
 /// local FFmpeg/C# BPM detection + manual correction, beat-aware AI timeline assembly,
-/// Must-include overflow handling, Lock/Unlock/Regenerate/Remove, 540p FFmpeg preview, and .rkmproj Save/Load.
+/// Must-include overflow handling, Lock/Unlock/Regenerate/Remove, 540p FFmpeg preview, .rkmproj Save/Load,
+/// and VEGAS Pro 19 timeline export (XML, VEGAS Text EDL, CMX 3600 EDL, AAF).
 /// </summary>
 public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 {
@@ -45,6 +53,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly IPreviewRenderService _previewRenderService;
     private readonly ReelProjectStore _projectStore;
     private readonly VideoScannerOrchestrator _scannerOrchestrator;
+    private readonly TimelineExportValidator _exportValidator;
+    private readonly TimelineExportOrchestrator _exportOrchestrator;
     private readonly IModule2DialogService _dialogService;
 
     private readonly AsyncRelayCommand _addFilesCommand;
@@ -61,6 +71,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _cancelOperationCommand;
     private readonly AsyncRelayCommand _saveProjectCommand;
     private readonly AsyncRelayCommand _loadProjectCommand;
+    private readonly AsyncRelayCommand _exportTimelineCommand;
     private readonly RelayCommand<TimelineSlotItemViewModel> _removeSlotCommand;
 
     private CancellationTokenSource? _operationCts;
@@ -78,7 +89,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private ReelOrientation _selectedOrientation = ReelOrientation.Portrait9x16;
     private FrameRateOption _selectedFrameRateOption;
     private FrameScalingMode _selectedScalingMode = FrameScalingMode.FillCenterCrop;
-    private ExportFormat _selectedExportFormat = ExportFormat.Xml;
+    private ExportFormatOption _selectedExportFormatOption;
     private string _targetDurationText = "35";
     private string _minRepeatGapText = "8";
     private bool _muteOriginalClipAudio = true;
@@ -111,6 +122,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         IPreviewRenderService previewRenderService,
         ReelProjectStore projectStore,
         VideoScannerOrchestrator scannerOrchestrator,
+        TimelineExportValidator exportValidator,
+        TimelineExportOrchestrator exportOrchestrator,
         IModule2DialogService dialogService)
     {
         _appSettings = appSettings ?? throw new ArgumentNullException(nameof(appSettings));
@@ -125,12 +138,23 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _previewRenderService = previewRenderService ?? throw new ArgumentNullException(nameof(previewRenderService));
         _projectStore = projectStore ?? throw new ArgumentNullException(nameof(projectStore));
         _scannerOrchestrator = scannerOrchestrator ?? throw new ArgumentNullException(nameof(scannerOrchestrator));
+        _exportValidator = exportValidator ?? throw new ArgumentNullException(nameof(exportValidator));
+        _exportOrchestrator = exportOrchestrator ?? throw new ArgumentNullException(nameof(exportOrchestrator));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
 
         AvailableFrameRates = Enum.GetValues<SupportedFrameRate>()
             .Select(f => new FrameRateOption(f, ReelFormatCatalog.GetFrameRateDisplayName(f)))
             .ToArray();
         _selectedFrameRateOption = AvailableFrameRates.First(o => o.Value == SupportedFrameRate.Fps30);
+
+        AvailableExportFormats =
+        [
+            new ExportFormatOption(ExportFormat.Xml, ExportFormatCatalog.GetDisplayName(ExportFormat.Xml)),
+            new ExportFormatOption(ExportFormat.VegasTextEdl, ExportFormatCatalog.GetDisplayName(ExportFormat.VegasTextEdl)),
+            new ExportFormatOption(ExportFormat.Edl, ExportFormatCatalog.GetDisplayName(ExportFormat.Edl)),
+            new ExportFormatOption(ExportFormat.Aaf, ExportFormatCatalog.GetDisplayName(ExportFormat.Aaf))
+        ];
+        _selectedExportFormatOption = AvailableExportFormats[0];
 
         AvailableCutCadences = Enum.GetValues<CutCadenceMode>()
             .Select(c => new CutCadenceOption(c, ReelFormatCatalog.GetCadenceDisplayName(c)))
@@ -175,6 +199,10 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
         _saveProjectCommand = new AsyncRelayCommand(SaveProjectAsync, CanRunWhenIdle, HandleCommandError);
         _loadProjectCommand = new AsyncRelayCommand(LoadProjectAsync, CanRunWhenIdle, HandleCommandError);
+        _exportTimelineCommand = new AsyncRelayCommand(
+            ExportTimelineAsync,
+            () => CanRunWhenIdle() && TimelineSlots.Count > 0,
+            HandleCommandError);
         _removeSlotCommand = new RelayCommand<TimelineSlotItemViewModel>(
             RemoveTimelineSlot,
             slot => CanRunWhenIdle() && slot is not null);
@@ -208,7 +236,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public IReadOnlyList<ReelOrientation> AvailableOrientations { get; } = Enum.GetValues<ReelOrientation>();
     public IReadOnlyList<FrameRateOption> AvailableFrameRates { get; }
     public IReadOnlyList<FrameScalingMode> AvailableScalingModes { get; } = Enum.GetValues<FrameScalingMode>();
-    public IReadOnlyList<ExportFormat> AvailableExportFormats { get; } = Enum.GetValues<ExportFormat>();
+    public IReadOnlyList<ExportFormatOption> AvailableExportFormats { get; }
     public IReadOnlyList<CutCadenceOption> AvailableCutCadences { get; }
 
     public bool IsBusy
@@ -257,20 +285,29 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _selectedScalingMode, value);
     }
 
-    public ExportFormat SelectedExportFormat
+    public ExportFormatOption SelectedExportFormatOption
     {
-        get => _selectedExportFormat;
+        get => _selectedExportFormatOption;
         set
         {
-            if (SetProperty(ref _selectedExportFormat, value))
+            if (value is not null && SetProperty(ref _selectedExportFormatOption, value))
             {
-                OnPropertyChanged(nameof(ExportStage2BLabel));
+                OnPropertyChanged(nameof(SelectedExportFormat));
+                OnPropertyChanged(nameof(ExportButtonLabel));
             }
         }
     }
 
-    public string ExportStage2BLabel =>
-        $"Export {SelectedExportFormat} to VEGAS Pro 19 (Stage 2B — Upcoming)";
+    public ExportFormat SelectedExportFormat => SelectedExportFormatOption.Value;
+
+    public string ExportButtonLabel => SelectedExportFormat switch
+    {
+        ExportFormat.Xml => "Export XML to VEGAS Pro 19",
+        ExportFormat.VegasTextEdl => "Export VEGAS Text EDL (.txt)",
+        ExportFormat.Edl => "Export CMX 3600 EDL (.edl)",
+        ExportFormat.Aaf => "Export AAF (.aaf)",
+        _ => "Export to VEGAS Pro 19"
+    };
 
     public string TargetDurationText
     {
@@ -447,6 +484,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public ICommand CancelOperationCommand => _cancelOperationCommand;
     public ICommand SaveProjectCommand => _saveProjectCommand;
     public ICommand LoadProjectCommand => _loadProjectCommand;
+    public ICommand ExportTimelineCommand => _exportTimelineCommand;
     public ICommand RemoveSlotCommand => _removeSlotCommand;
 
     /// <summary>
@@ -468,6 +506,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _cancelOperationCommand.RaiseCanExecuteChanged();
         _saveProjectCommand.RaiseCanExecuteChanged();
         _loadProjectCommand.RaiseCanExecuteChanged();
+        _exportTimelineCommand.RaiseCanExecuteChanged();
         _removeSlotCommand.RaiseCanExecuteChanged();
     }
 
@@ -1091,7 +1130,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             SelectedOrientation = doc.Orientation;
             SelectedFrameRateOption = AvailableFrameRates.FirstOrDefault(f => f.Value == doc.FrameRate) ?? AvailableFrameRates[4];
             SelectedScalingMode = doc.ScalingMode;
-            SelectedExportFormat = doc.ExportFormat;
+            SelectedExportFormatOption = AvailableExportFormats.FirstOrDefault(e => e.Value == doc.ExportFormat) ?? AvailableExportFormats[0];
             TargetDurationText = doc.TargetDurationSeconds.ToString("0.##", CultureInfo.InvariantCulture);
             MinRepeatGapText = doc.MinRepeatGapSeconds.ToString("0.##", CultureInfo.InvariantCulture);
             MuteOriginalClipAudio = doc.MuteOriginalClipAudio;
@@ -1125,6 +1164,117 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         finally
         {
             EndOperation();
+        }
+    }
+
+    private async Task ExportTimelineAsync()
+    {
+        if (TimelineSlots.Count == 0)
+        {
+            StatusText = "Generate a timeline first before exporting for VEGAS Pro 19.";
+            return;
+        }
+
+        if (!TryParseDecimalInput(AudioStartOffsetText, out double audioStart) || audioStart < 0.0)
+        {
+            StatusText = "Audio start offset must be a valid non-negative number (seconds) before exporting.";
+            return;
+        }
+
+        bool includeOverflow = true;
+        int overflowCount = TimelineSlots.Count(s => s.IsOverflow);
+        if (overflowCount > 0)
+        {
+            OverflowExportChoice choice = _dialogService.PromptOverflowExportChoice(overflowCount, TimelineSlots.Count);
+            if (choice == OverflowExportChoice.Cancel)
+            {
+                StatusText = "Timeline export cancelled by user.";
+                return;
+            }
+
+            includeOverflow = choice == OverflowExportChoice.ExportAll;
+            if (!includeOverflow && overflowCount >= TimelineSlots.Count)
+            {
+                StatusText = "Cannot skip [Overflow] slots because all slots on the timeline are marked [Overflow].";
+                return;
+            }
+        }
+
+        ExportFormat format = SelectedExportFormat;
+        string defaultDir = TimelineExportValidator.GetDefaultExportsDirectory(_appSettings);
+        Directory.CreateDirectory(defaultDir);
+
+        var saveDialog = new SaveFileDialog
+        {
+            Title = $"Export VEGAS Pro 19 Timeline ({ExportFormatCatalog.GetDisplayName(format)})",
+            InitialDirectory = defaultDir,
+            FileName = ExportFormatCatalog.GetSuggestedFileName(ProjectName, format),
+            Filter = ExportFormatCatalog.GetSaveDialogFilter(format),
+            DefaultExt = ExportFormatCatalog.GetFileExtension(format)
+        };
+
+        if (saveDialog.ShowDialog() != true || string.IsNullOrWhiteSpace(saveDialog.FileName))
+        {
+            return;
+        }
+
+        IReadOnlyList<TimelineSlot> slots = TimelineSlots.Select(s => s.Slot).ToArray();
+        var request = new TimelineExportRequest(
+            ProjectName: ProjectName,
+            Format: format,
+            OutputFilePath: saveDialog.FileName,
+            ResolutionPreset: SelectedResolution,
+            Orientation: SelectedOrientation,
+            FrameRate: SelectedFrameRateOption.Value,
+            MuteOriginalClipAudio: MuteOriginalClipAudio,
+            AudioTrackPath: string.IsNullOrWhiteSpace(AudioTrackPath) ? null : AudioTrackPath.Trim(),
+            AudioStartOffsetSeconds: audioStart,
+            TimelineSlots: slots,
+            IncludeOverflowSlots: includeOverflow);
+
+        ValidationResult validation = _exportValidator.Validate(request, requireExistingSourceFiles: true);
+        if (!validation.IsValid)
+        {
+            StatusText = "Cannot export timeline:\n" + string.Join(Environment.NewLine, validation.Errors.Select(e => $"- {e}"));
+            AppendLog("[EXPORT-VALIDATION] " + string.Join(" | ", validation.Errors));
+            return;
+        }
+
+        BeginOperation();
+        TimelineExportResult? exportResult = null;
+        try
+        {
+            AppendLog($"[EXPORT] Starting {format} export to '{saveDialog.FileName}' (source media strictly read-only)...");
+            var progress = new Progress<ReelOperationProgress>(update =>
+            {
+                OperationProgressPercent = update.Percent;
+                StatusText = update.Message;
+            });
+
+            exportResult = await Task.Run(
+                () => _exportOrchestrator.ExportAsync(request, progress, _operationCts!.Token),
+                CancellationToken.None);
+
+            StatusText = exportResult.SummaryMessage;
+            AppendLog($"[EXPORT] {exportResult.SummaryMessage}");
+            foreach (string warn in exportResult.Warnings)
+            {
+                AppendLog($"[EXPORT-NOTE] {warn}");
+            }
+        }
+        catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
+        {
+            StatusText = "Timeline export cancelled by user.";
+            AppendLog("[CANCEL] Timeline export cancelled.");
+        }
+        finally
+        {
+            EndOperation();
+        }
+
+        if (exportResult is not null)
+        {
+            _dialogService.ShowExportSummary(exportResult);
         }
     }
 

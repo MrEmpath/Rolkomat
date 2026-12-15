@@ -1,9 +1,11 @@
 using System.Windows;
+using Rollkomat.App.Views;
+using Rollkomat.Core.Domain.Export;
 
 namespace Rollkomat.App.Services;
 
 /// <summary>
-/// WPF MessageBox-backed implementation of <see cref="IModule2DialogService"/>.
+/// WPF modal implementation of <see cref="IModule2DialogService"/>.
 /// </summary>
 public sealed class WpfModule2DialogService : IModule2DialogService
 {
@@ -44,6 +46,29 @@ public sealed class WpfModule2DialogService : IModule2DialogService
 
     public bool ConfirmYesNo(string title, string message) =>
         ShowYesNo(title, message, MessageBoxImage.Warning);
+
+    public OverflowExportChoice PromptOverflowExportChoice(int overflowCount, int totalCount)
+    {
+        var dialog = new OverflowExportDialog(overflowCount, totalCount);
+        if (Application.Current?.MainWindow is { IsVisible: true } owner)
+        {
+            dialog.Owner = owner;
+        }
+
+        bool? result = dialog.ShowDialog();
+        return result == true ? dialog.UserChoice : OverflowExportChoice.Cancel;
+    }
+
+    public void ShowExportSummary(TimelineExportResult result)
+    {
+        var dialog = new ExportSummaryDialog(result);
+        if (Application.Current?.MainWindow is { IsVisible: true } owner)
+        {
+            dialog.Owner = owner;
+        }
+
+        dialog.ShowDialog();
+    }
 
     private static bool ShowYesNo(string title, string message, MessageBoxImage icon)
     {

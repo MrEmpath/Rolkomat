@@ -75,8 +75,17 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
    - Renders lightweight temporary 540p `.mp4` preview read-only via FFmpeg (`ultrafast`, selected orientation & scaling, muted clip audio + `.mp3` segment, `%TEMP%\Rollkomat\preview-<guid>`, cancellable, auto-cleaned) played in an embedded WPF player with click-slot-to-seek.
    - Atomic **Save Project / Load Project** for `.rkmproj` JSON files stored outside source media folders.
 
-#### Stage 2B — VEGAS Pro 19 Timeline Exporters (Upcoming Separate Feature Branch)
-- Full `EDL` (CMX 3600), `XML` (FCP7/Premiere), and `AAF` (`tools/aaf_bridge.py` + `pyaaf2`) exporters consuming the Stage 2A `.rkmproj` / timeline model, preserving muted original clip audio tracks where supported and handling format limitations cleanly without conflicts.
+#### Stage 2B — VEGAS Pro 19 Timeline Exporters (Approved — `feature/module2-vegas19-exporters`)
+1. **Four VEGAS Pro 19 Interchange Formats (`ExportFormat`):**
+   - **`Xml` (FCP7 / Premiere `xmeml` v4, `.xml`, default):** Exact dimensions, FPS/NTSC timebase, Non-Drop-Frame (NDF) timecodes, `V1` (video + still images), `A1` (linked original clip audio with `<enabled>FALSE</enabled>` when muted, omitted for audio-less clips and stills), `A2` (active `.mp3` music track), RFC-3986 UTF-8 `file://localhost/...` URIs safe for Polish diacritics and spaces.
+   - **`VegasTextEdl` (Native VEGAS Pro Text EDL, `.txt`):** Full 30-column semicolon-delimited VEGAS text format (`File -> Open`), UTF-8, millisecond timings, native Windows paths with Polish diacritics, still images, `V1` (`VIDEO`), `A1` (`AUDIO`, `SustainGain=0.000000` when muted or `1.000000` when active), and `A2` (`AUDIO`, `.mp3` `SustainGain=1.000000`).
+   - **`Edl` (Standard CMX 3600, `.edl`):** Industry-standard NDF cut list (`V C` events, `* FROM CLIP NAME:` / `* SOURCE FILE:` comments) paired with explicit pre/post-export format limitation warnings (still images, non-ASCII paths, multi-track muted audio).
+   - **`Aaf` (Advanced Authoring Format, `.aaf` via `tools/aaf_bridge.py` + `pyaaf2`):** External-link-only binary AAF (`CompositionMob` + `MasterMob` + `SourceMob` + `NetworkLocator` `file:///...`, never embedding raw 4K footage), rational edit rates, `V1`, muted original clip audio `A1` (gain `0` when muted, skipping silent clips/stills), and `A2` (`.mp3` with compatibility note).
+2. **Pre-Export Safety, Bounds & Diagnostics:**
+   - Read-only `ffprobe` verifies audio-stream presence and actual media durations prior to export; `SourceOut <= clipDuration` is strictly enforced (leaving a clean gap to the next beat rather than triggering *media out of bounds* in VEGAS Pro 19).
+   - Interactive `[Overflow]` dialog when unremoved overflow slots exist (**Export All** / **Skip Overflow** / **Cancel**).
+   - Atomic file writes into user-selected destination (default `%LocalAppData%\Rollkomat\Exports\<ProjectName>_VEGAS.<ext>`, independent of `.rkmproj` save state), with hard rejection against overwriting source media, `.rollkomat.json`, or `.rkmproj`.
+   - `pyaaf2` environment check (`tools/aaf_bridge.py --check`) accessible in Settings and pre-flight before AAF export, plus post-export summary dialog with **Open Export Folder** button.
 
 ### Explicitly Out-of-Scope (Unless Approved Later)
 - Destructive editing, re-encoding, or trimming original source media files in place.
@@ -93,7 +102,7 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
 - **Pluggable Local AI Backend:** Communicate through standard OpenAI-compatible HTTP endpoints (`/v1/chat/completions`) and LM Studio native model management endpoints (`/api/v1/models`, `/api/v1/models/load`, `/api/v1/models/unload`) so LM Studio works out of the box with automatic model switching while alternative local servers require only a settings change.
 - **Media Resolution & Length Variability:** Source clips may be HD (1080p) or 4K (2160p) and vary from a few seconds to multiple minutes; frame sampling and downscaled temporary buffers are essential to protect local GPU VRAM and scan latency.
 - **Format Nuances for VEGAS Pro 19:**
-  - `XML` and `AAF` carry multi-track audio and still images (`.jpg`, `.png`, `.bmp`) much more completely than legacy `EDL` (CMX 3600); `project-owner` and `qa-engineer` must account for these format differences when designing and testing export features.
+  - `XML` (`xmeml`), native `VEGAS Text EDL (.txt)`, and `AAF` (`pyaaf2`) carry multi-track audio (including muted original clip audio tracks) and still images (`.jpg`, `.png`, `.bmp`) far more completely than legacy `CMX 3600 EDL`; exporters emit clear format-limitation advisories whenever applicable.
 - **Windows Path Safety:** Full support for spaces, long paths, and Polish diacritics in folder/file names across C#, FFmpeg, Python (`pyaaf2`), and exported timeline manifests.
 
 ---
@@ -112,6 +121,6 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
   - Split Module 2 into **Stage 2A** (`feature/module2-reel-builder-core`: Workspace with Drag & Drop & grayed-out unanalyzed clips + on-demand Module 1 scan, full VEGAS FPS set `23.976/24/25/29.97/30/50/59.94/60`, `9:16`/`16:9` orientation, `Fill`/`Fit` scaling, separate Target Duration, `Minimum Clip Repeat Gap`, local FFmpeg/C# BPM detection + manual override + beat offset, cut cadences `1/2/4/8/16/32/64/128` + `AI Mode`, `Must-include` overflow warning & manual slot removal, muted-but-preserved original clip audio, Lock/Unlock/Regenerate Unlocked, 540p FFmpeg temp preview + WPF player, `.rkmproj` Save/Load) and **Stage 2B** (`EDL`/`XML`/`AAF` exporters for VEGAS Pro 19).
   - Approved dual LM Studio preferred models (Module 1 Vision + Module 2 Assembly Text LLM) with automatic pre-flight **Model Guard** (`/api/v1/models`, `/api/v1/models/unload`, `/api/v1/models/load`) for RTX 3060 12 GB VRAM management.
   - Approved editable **Master Skill Prompts** (Module 1 Frame Analysis, Module 1 Clip Summary, Module 2 Reel Assembly) in Settings with one-click `Reset to Default`, persisted in `%LocalAppData%\Rollkomat\local-settings.json`.
-- **Open (for `project-owner` in Stage 2B VEGAS Pro 19 export discovery):**
-  - Conflict-free formatting rules for CMX 3600 `EDL` vs. FCP7 `XML` and `pyaaf2` `AAF` (non-ASCII Windows paths, still images, muted linked clip audio tracks).
-  - Drop-frame (`DF`) vs. non-drop-frame (`NDF`) timecode handling for `29.97` / `59.94` FPS exports.
+- **2026-12-14 — Stage 2B VEGAS Pro 19 Exporters Approved (`feature/module2-vegas19-exporters`):**
+  - Expanded `ExportFormat` to include `VegasTextEdl` (native 30-column VEGAS Pro `.txt` EDL opened via `File -> Open`) alongside `Xml` (`xmeml` v4), `Edl` (CMX 3600), and `Aaf` (external-link `pyaaf2` bridge in `tools/aaf_bridge.py`).
+  - Standardized pure **Non-Drop-Frame (NDF)** timecode across all 8 supported frame rates (`23.976`–`60`), conflict-free track layout (`V1` video/stills, `A1` muted linked original clip audio skipping silent clips/stills via read-only `ffprobe`, `A2` active `.mp3`), strict short-clip clamping (`SourceOut <= clipDuration`), `[Overflow]` 3-way prompt (Export All / Skip Overflow / Cancel), `pyaaf2` health check button in Settings, and post-export summary report with **Open Export Folder**.

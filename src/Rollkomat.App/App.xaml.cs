@@ -9,6 +9,7 @@ using Rollkomat.App.Views;
 using Rollkomat.Core.Ai;
 using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
+using Rollkomat.Core.Export;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
 using Rollkomat.Core.Validation;
@@ -62,6 +63,19 @@ public partial class App : Application
             aiClient);
         var previewRenderService = new FfmpegPreviewRenderService(settings.FfmpegPath);
         var reelProjectStore = new ReelProjectStore(reelProjectValidator);
+        var exportMediaProbeService = new FfmpegExportMediaProbeService(settings.FfprobePath);
+        var timelineExportValidator = new TimelineExportValidator();
+        var xmlExporter = new Fcp7XmlTimelineExporter();
+        var vegasTextEdlExporter = new VegasTextEdlTimelineExporter();
+        var cmxEdlExporter = new Cmx3600EdlTimelineExporter();
+        var aafTimelineExporter = new AafTimelineExporter(settings);
+        var timelineExportOrchestrator = new TimelineExportOrchestrator(
+            timelineExportValidator,
+            exportMediaProbeService,
+            xmlExporter,
+            vegasTextEdlExporter,
+            cmxEdlExporter,
+            aafTimelineExporter);
         var module2DialogService = new WpfModule2DialogService();
 
         _mainViewModel = new MainWindowViewModel(
@@ -79,6 +93,9 @@ public partial class App : Application
             reelAssemblyOrchestrator,
             previewRenderService,
             reelProjectStore,
+            timelineExportValidator,
+            timelineExportOrchestrator,
+            aafTimelineExporter,
             module2DialogService);
 
         var mainWindow = new MainWindow(_mainViewModel);
