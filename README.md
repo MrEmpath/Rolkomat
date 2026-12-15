@@ -58,6 +58,8 @@ To verify `pyaaf2` manually at any time:
    - Optionally load an `.mp3` track, set `Audio Start`, click **Detect BPM** (100% local via FFmpeg + C# DSP) or override BPM / `Beat Offset` manually, and choose a cut cadence (`AI Mode` or `1`–`128` beats).
    - Enter your assembly prompt and click **Generate Reel** (with overflow warning + `[Overflow]` slots for manual deletion when `Must-include` count exceeds target slots). Lock approved slots, remove unwanted slots, click **Regenerate Unlocked**, watch the 540p temporary preview in the embedded player (click any timeline row to seek), save/load standalone `.rkmproj` files, and click **Export to VEGAS Pro 19** to generate your timeline (with `[Overflow]` Include/Skip/Cancel prompt, post-export summary report, and **Open Export Folder**).
 
+- Click **`? User Guide`** in the top-right header at any time to open the built-in 100% offline **Polish / English** manual (`docs/USER_GUIDE_PL.md` and `docs/USER_GUIDE_EN.md`) with rendered Markdown formatting, Table of Contents navigation, and in-document search.
+
 ### Command-Line Build Check
 
 ```powershell
@@ -79,9 +81,10 @@ Rollkomat/
 ├── .aiignore                       # AI exclusion patterns
 ├── .gitignore                      # Git exclusion patterns
 ├── .agents/                        # 6 specialized AI agent definitions
+├── docs/                           # Bilingual offline end-user guides (USER_GUIDE_PL.md, USER_GUIDE_EN.md)
 ├── src/
 │   ├── Rollkomat.Core/             # Pure .NET 10 domain, settings, validation, FFmpeg media/BPM/preview, AI Model Guard, scanner, Module 2 assembly & VEGAS 19 exporters (XML/VEGAS EDL/CMX 3600/AAF)
-│   └── Rollkomat.App/              # WPF desktop UI (MVVM), Module 1 & Module 2 Reel Builder, preview player, export dialogs, DPAPI token protector & appsettings.json
+│   └── Rollkomat.App/              # WPF desktop UI (MVVM), Module 1 & Module 2 Reel Builder, offline Markdown User Guide reader, preview player, export dialogs, DPAPI token protector & appsettings.json
 ├── tools/                          # Python AAF export bridge (requirements.txt, aaf_bridge.py)
 └── scripts/                        # Local companion tool setup (setup-tools.ps1)
 ```

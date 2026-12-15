@@ -1,0 +1,362 @@
+# User Guide — Rollkomat
+
+**Rollkomat** is a **100% offline** Windows desktop application designed to accelerate short-form video editing ("reels") from raw HD and 4K footage and seamlessly export ready-to-finish timelines into **VEGAS Pro 19**.
+
+> **Inviolable Safety Rule (Non-Destructive):** Rollkomat **never** modifies, overwrites, trims, renames, or deletes your original video clips, still images, or `.mp3` audio files. All source media is accessed strictly in **read-only** mode.
+
+---
+
+## 1. How Rollkomat Works (End-to-End Flow)
+
+Instead of manually watching dozens or hundreds of raw clips, logging usable moments, and cutting them to the beat by hand, Rollkomat splits the workflow into **four clear stages**:
+
+1. **Setup (`LM Studio Settings`)** — Connect Rollkomat to your local AI server (**LM Studio** by default) and select two models: a **Vision** model to inspect video frames and a **Text LLM** to assemble the reel timeline.
+2. **Module 1: Video Scanner (`Module 1: Video Scanner`)** — Point Rollkomat at a folder of raw clips. The app extracts a few temporary downscaled frames per clip, sends them to your local Vision model, and saves a lightweight structured description file (`<clipname>.rollkomat.json`) next to each video.
+3. **Module 2: Reel Builder (`Module 2: Reel Builder`)** — Add your scanned clips (plus optional `.jpg`/`.png`/`.bmp` still images and an `.mp3` music track). Rollkomat detects the music tempo (**BPM**), builds a beat grid, and asks your local Text LLM to plan the edit according to your prompt. You can watch a quick 540p preview, **Lock** shots you like, and **Regenerate Unlocked** slots iteratively.
+4. **Export to VEGAS Pro 19** — Export your timeline as `XML`, `VEGAS Text EDL (.txt)`, `CMX 3600 (.edl)`, or `AAF (.aaf)`, then open it in VEGAS Pro 19 for final color grading, transitions, titles, and rendering.
+
+---
+
+## 2. Prerequisites & First-Time Setup
+
+Before your first run on Windows 10/11, make sure three local companion tools are installed:
+
+| Tool | What does it do in Rollkomat? | Required? |
+|---|---|---|
+| **LM Studio** (or any OpenAI-compatible local server) | Runs local Vision and Text AI models on your GPU without sending anything to the cloud. | **Yes** (for Modules 1 & 2) |
+| **FFmpeg & FFprobe** | Reads clip metadata (resolution, FPS, duration, audio streams), extracts temporary frames for scanning, decodes `.mp3` for local BPM detection, and renders fast 540p previews. | **Yes** |
+| **Python 3.10+ with `pyaaf2`** (inside local `.venv`) | Generates binary **AAF** timeline files for VEGAS Pro 19. | Only if exporting to **AAF** |
+
+### Automatic Setup of FFmpeg & `pyaaf2`
+
+From the repository root, run the included PowerShell setup helper:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1
+```
+
+This script verifies or installs **FFmpeg/FFprobe** (via `winget`) and creates the local `.venv` Python environment with `pyaaf2`. You can verify `pyaaf2` health anytime using the **Check Python / pyaaf2** button in **LM Studio Settings**.
+
+### Preparing LM Studio
+
+1. Install and launch **LM Studio**.
+2. Download two local models sized for your GPU VRAM (e.g., for a 12 GB VRAM GPU like an RTX 3060):
+   - **Vision Model (for Module 1)** — A multimodal model capable of inspecting images (e.g., *Qwen-VL*, *LLaVA*, *Gemma Vision*, etc.).
+   - **Text Model (for Module 2)** — A fast instruction model that reliably outputs strict JSON (you may also leave Module 2 blank to reuse the Module 1 model).
+3. In LM Studio, open **Developer / Local Server** and start the server (default URL: `http://localhost:1234/v1`).
+
+---
+
+## 3. `LM Studio Settings` Tab — Configuration & VRAM Protection
+
+In **LM Studio Settings**, configure your local AI backend:
+
+- **Base URL:** Local server URL, defaulting to `http://localhost:1234/v1` (or `http://127.0.0.1:1234`).
+- **API Bearer Token (optional):** If you enabled authentication in LM Studio, paste your token here. It is stored **outside Git** in `%LocalAppData%\Rollkomat\local-settings.json`, encrypted with **Windows DPAPI** (scoped to your current Windows user). Leave blank if LM Studio auth is disabled.
+- **Test Connection & Load Models:** Queries LM Studio (`GET /api/v1/models` with `GET /v1/models` fallback) and populates all installed models.
+- **Preferred Model — Module 1 (Vision) & Module 2 (Text):** Choose separate models for video scanning and reel assembly. If Module 2 is left blank, Rollkomat falls back to Module 1's model.
+- **Check Python / pyaaf2:** Verifies that `tools/aaf_bridge.py` is ready for binary AAF export.
+- **Master Skill Prompts:** Three editable system prompt areas (explained in detail in Section 7) with one-click **Reset to Default** buttons.
+- **Save Settings & Master Prompts:** Persists your configuration locally in `%LocalAppData%\Rollkomat\local-settings.json`.
+
+### How Model Guard Works (Protecting GPU VRAM)
+
+Before Module 1 or Module 2 starts, Rollkomat runs an automatic **Model Guard** pre-flight check:
+1. Checks which model instances are currently loaded in LM Studio (`/api/v1/models`).
+2. If a different model is occupying GPU memory, Rollkomat **automatically unloads it** (`/api/v1/models/unload`) to free VRAM.
+3. **Automatically loads** the preferred model for the active module (`/api/v1/models/load`).
+
+This lets you pair a large Vision model in Module 1 with a separate large Text model in Module 2 even on 12 GB VRAM GPUs without manually swapping models in LM Studio.
+
+---
+
+## 4. Module 1: Video Scanner (`Module 1: Video Scanner`)
+
+Module 1 inspects your raw video files and creates a reusable "editor's log" (**sidecar JSON**) beside each clip.
+
+### Supported Formats & Codecs
+- Extensions: `.mp4`, `.mov`, `.mkv`, `.avi`, `.mts`, `.m2ts`, `.mxf`, `.wmv`.
+- Codecs: including **H.264 (AVC)** and **H.265 (HEVC)** in HD (1080p) and 4K (2160p).
+
+### Step-by-Step Usage
+1. **Source Video Clips Folder:** Pick the folder containing your footage (`Browse...`). **Include subfolders when scanning** is enabled by default.
+2. **Scanning Prompt:** Tell the AI what to focus on while watching your clips (you can write in English or Polish, e.g., *"Look for dynamic concert shots, smiling faces, vibrant stage lighting, and sharp close-ups"*).
+3. **Sampling Preset (frame extraction cadence):** Because clips range from 2 seconds to several minutes in 4K, Rollkomat extracts representative still frames instead of streaming raw video:
+
+| Preset | Time Interval | Max Frames / Clip | Best Used For |
+|---|---|---|---|
+| **Fast** | every 5 s | max 12 | Very long recordings or a rapid first pass over large folders. |
+| **Balanced** *(default)* | every 2 s | max 20 | Best speed-to-accuracy trade-off for most footage. |
+| **Detailed** | every 1 s | max 40 | Fast-moving action clips where focus or framing changes every second. |
+| **Custom** | custom | custom | Manual control over interval and frame cap. |
+
+> For very short clips (1–2 seconds), Rollkomat always extracts at least 1–2 representative frames so no clip is skipped.
+
+4. **Click `Start Scan`:**
+   - If any clip already has a `.rollkomat.json` sidecar, Rollkomat prompts you with **Skip Existing**, **Overwrite All**, or **Cancel**.
+   - For each clip, `ffprobe` reads technical metadata and `ffmpeg` extracts temporary downscaled JPEG frames (max width **1024 px**) into `%TEMP%\Rollkomat\scan-<guid>`. Temporary frames are always deleted automatically after each clip finishes.
+   - Each frame is analyzed by the Vision model, followed by a lightweight clip-level summary call.
+   - You can safely stop scanning at any time using **`Cancel Scan`**.
+
+### What Gets Saved? (Sidecar `<clip>.rollkomat.json`)
+
+Next to each video (e.g., `vacation_01.mp4`), Rollkomat atomically writes `vacation_01.mp4.rollkomat.json`, containing:
+- technical metadata (`duration_seconds`, `fps`, `width`, `height`, `total_frames`, `codec`),
+- clip-level summary (`clip_summary`), assembly notes (`overall_editor_notes`), and tags (`tags`),
+- per-frame entries (`frames[]`) with frame number, timecode, visual description, sharpness score (`1–5`), and motion level (`static` / `slow` / `medium` / `dynamic`).
+
+With these sidecar files in place, Module 2 can plan edits rapidly without re-scanning heavy 4K footage.
+
+---
+
+## 5. Module 2: Reel Builder (`Module 2: Reel Builder`)
+
+Module 2 combines your scanned video clips, optional still images, and music track into a beat-aligned rough cut.
+
+### Step 1: Project Settings
+
+| Setting | What It Means for Beginners |
+|---|---|
+| **Project Name** | Name of your reel project (also used as the default export filename). |
+| **Resolution** | Target output size: **HD (1080p)** or **4K (2160p)**. |
+| **Orientation** | **Portrait 9:16** (vertical reels for TikTok, Instagram Reels, YouTube Shorts — default) or **Landscape 16:9** (standard horizontal YouTube / TV). |
+| **FPS** | VEGAS Pro 19 project frame rate: `23.976`, `24`, `25`, `29.97`, `30` *(default)*, `50`, `59.94`, `60`. Match this to the majority of your source footage. |
+| **Frame Scaling** | How mismatched aspect ratios (e.g., horizontal clips in a 9:16 vertical reel) are framed: **Fill / Center Crop** (fills the entire screen, cropping edges — default) or **Fit / Letterbox** (shows the full frame with black bars). |
+| **Target Duration (s)** | Desired reel length in seconds (typically 30–45 s). |
+| **Min Repeat Gap (s)** | Minimum timeline spacing in seconds before the same video clip can be reused (default **8 s**). Any value `> 0` prevents back-to-back reuse of the same clip. |
+| **Mute original clip audio (keep tracks)** | Mutes original clip audio during preview and exports original clip audio tracks as muted in VEGAS Pro 19 — **without deleting them**. You can unmute any clip in VEGAS with a single click if you want ambient sound. |
+| **Export Format** | Target VEGAS Pro 19 interchange format: `XML`, `VEGAS Text EDL`, `CMX 3600 EDL`, or `AAF` (see Section 6). |
+
+### Step 2: Workspace (Media Bin) — Adding Assets
+
+Add files using buttons or **Windows Explorer Drag & Drop** (duplicate paths are automatically ignored):
+- **Scanned video clips** (with `.rollkomat.json`) — immediately ready for assembly.
+- **Unanalyzed video clips** (missing `.rollkomat.json`) — appear as **grayed-out rows (`Not analyzed`)**. Rollkomat immediately prompts you to run Module 1 analysis (also available anytime via **`Analyze Missing Clips`**). Once scanned, those rows activate automatically.
+- **Still images (`.jpg`, `.jpeg`, `.png`, `.bmp`)** — ideal for title cards, logos, or end slates. Configure each image's display duration and placement (`Auto`, `Start`, or `End`).
+- **`Required` (`Must-include`) checkbox:** Check this for any clip or still image that **must** appear in the generated reel.
+
+### Step 3: `.mp3` Music Track, BPM & Cut Cadence
+
+1. Load an optional **`.mp3`** audio track (`ffprobe` inspects its duration read-only).
+2. **Audio Start Offset (s):** Skip a slow song intro by starting playback at, e.g., `15` seconds into the track.
+3. **Detect BPM:** Analyzes the `.mp3` 100% locally (FFmpeg PCM decode + C# onset/autocorrelation detector) to estimate tempo in Beats Per Minute (**BPM**). You can also enter BPM manually (`30–300`).
+4. **Beat Offset (s):** Fine-tunes the start of the beat grid (e.g., `0.25`) if the first strong drum hit does not land exactly at `0.000 s`.
+5. **Cut Cadence:** Controls how frequently cuts happen relative to the beat:
+   - Fixed beat intervals: **`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats** (e.g., at 120 BPM, 1 beat = 0.5 s, so `4 beats` cuts every 2 seconds).
+   - **`AI Mode`:** Lets the Text LLM vary shot lengths musically (shorter cuts for energetic moments, longer holds for calmer scenes).
+
+### Step 4: Generation, Overflow Policy, Shot Locking & Preview
+
+1. Enter your **Editorial / Assembly Prompt** (e.g., *"Open with the title card, build with calm scenic shots, then accelerate into high-energy action clips"*) and click **`Generate Reel`**.
+2. **`Must-include` Overflow Warning:** If you checked more `Required` assets than fit inside your target duration, Rollkomat offers:
+   - **Cancel** — uncheck some items or increase `Target Duration`.
+   - **Generate with Overflow** — appends extra slots beyond target duration badged **`[Overflow]`** so you can review and remove unwanted ones with **`Remove Slot`**.
+3. **Iterative Refinement (`Lock / Unlock` & `Regenerate Unlocked`):**
+   - Mark any great slots as **Locked**.
+   - Click **`Regenerate Unlocked`**. Rollkomat passes the locked slots as immutable context to the AI and **deterministically merges** new suggestions only into unlocked positions in C# — keeping locked shots and beat alignment intact.
+4. **Fast 540p Preview:** Renders a lightweight temporary `.mp4` preview (`ultrafast`, `%TEMP%\Rollkomat\preview-<guid>`) honoring your orientation, scaling, muted clip audio, and `.mp3` segment. Clicking any slot row immediately seeks the embedded player to that cut.
+5. **Save / Load Project (`.rkmproj`):** Saves your full workspace, locked shots, BPM settings, and prompts into a standalone `.rkmproj` file outside your source media folders.
+
+---
+
+## 6. Exporting & Importing into VEGAS Pro 19
+
+Click **`Export to VEGAS Pro 19`** when your rough cut is ready. Exports default to `%LocalAppData%\Rollkomat\Exports\<ProjectName>_VEGAS.<ext>` (you can pick any destination; Rollkomat strictly refuses to overwrite source media, `.rollkomat.json` sidecars, or `.rkmproj` files).
+
+> If unremoved `[Overflow]` slots remain on the timeline, Rollkomat shows an interactive prompt before exporting: **Export All**, **Skip Overflow**, or **Cancel**.
+
+### Comparison of the 4 Export Formats
+
+| Format | Extension | Best For | Still Images (`.jpg`/`.png`/`.bmp`) | Muted Clip Audio (`A1`) + Music (`A2`) | Non-ASCII / Polish Paths | How to Open in VEGAS Pro 19 |
+|---|---|---|---|---|---|---|
+| **FCP7 / Premiere XML (`xmeml` v4)** *(default)* | `.xml` | Most complete pure-C# export (no Python needed) | **Yes** | **Yes** (`A1` muted, `A2` active) | **Yes** (RFC-3986 UTF-8 URIs) | `File -> Import -> Premiere/After Effects (*.prproj, *.xml)...` |
+| **VEGAS Pro Text EDL** | `.txt` | Native 30-column VEGAS Pro text format | **Yes** | **Yes** (`SustainGain=0.000000` on `A1`) | **Yes** (native UTF-8) | `File -> Open...` (select `.txt`) |
+| **AAF (via `pyaaf2`)** | `.aaf` | Pro NLE interchange (external-link only — never copies 4K files) | **Yes** | **Yes** (with `.mp3` compatibility note) | **Yes** (`file:///...`) | `File -> Import -> AAF...` |
+| **CMX 3600 EDL** | `.edl` | Classic simple video cut list | **Limited** *(advisory shown)* | **Limited** *(advisory shown)* | **Limited** *(ASCII recommended)* | `File -> Open...` or EDL import |
+
+### Track Layout & Safety Guarantees in VEGAS Pro 19
+- **Track `V1`:** All video clips and still images.
+- **Track `A1`:** Linked original clip audio — **muted** by default when muting is enabled. Clips with no audio stream (verified read-only via `ffprobe`) and still images do not create empty `A1` events.
+- **Track `A2`:** Active `.mp3` music track starting from your configured `Audio Start Offset`.
+- **"Media Out of Bounds" Prevention:** Before exporting, `ffprobe` verifies real file durations. Rollkomat enforces `SourceOut <= clipDuration`, leaving a clean gap to the next beat if a source clip is shorter than its slot rather than causing out-of-bounds errors in VEGAS Pro 19.
+- **Timecode Standard:** All 8 supported frame rates (`23.976`–`60`) use pure **Non-Drop-Frame (NDF)** timecode.
+
+After export, a summary dialog displays exported event counts, any format advisories, and an **`Open Export Folder`** button.
+
+---
+
+## 7. How Rollkomat Talks to Local AI (Prompts & JSON Schemas)
+
+A core design principle of Rollkomat is that **you write in plain language, while the app wraps your intent in a strict technical contract** so the local AI model returns predictable **JSON** data that can be turned directly into a VEGAS Pro 19 timeline.
+
+### Two-Layer Prompt Architecture
+
+Every request sent to `/v1/chat/completions` contains two messages:
+1. **System Prompt (`Master Skill Prompt`)** — Defines the AI's editorial role, enforces strict JSON-only output with exact keys, and forbids markdown fences or extra commentary. Viewable and editable in **LM Studio Settings**.
+2. **User Prompt** — Dynamically assembled by Rollkomat from your text prompt, technical metadata (resolution, FPS, timecode, BPM, compact catalog), and (in Module 1) the attached JPEG frame.
+
+> **Why does the AI always reply in English, even if you write your prompt in Polish?**
+> Consumer local models (especially 7B–14B models targeting 12 GB VRAM) adhere far more reliably to strict JSON schemas and film terminology in English. Standardizing all `.rollkomat.json` sidecars in English ensures Module 2 receives clean, consistent metadata.
+
+---
+
+### Stage 1A — Per-Frame Analysis (Module 1, Vision LLM)
+
+#### What Rollkomat Sends
+- **System Prompt:** `FrameAnalysisSystemPrompt` (role: *professional video logging analyst*, English-only values, strict JSON schema).
+- **User Prompt (text + attached max-1024px JPEG image):**
+
+```text
+Clip file: concert_01.mp4
+Resolution: 3840x2160 (hevc, 30 fps)
+Sampled frame #120 at 4.0s (timecode 00:00:04:00)
+User scanning focus: Look for dynamic concert shots and vibrant stage lighting
+
+Analyze the attached image frame and return ONLY the required JSON object in English.
+```
+
+#### Expected JSON Response
+
+```json
+{
+  "visual_description": "Wide shot of a rock guitarist illuminated by blue and magenta stage spotlights with crowd silhouettes in the foreground.",
+  "editor_notes": "Strong match for dynamic concert lighting; crisp focus on performer, ideal for high-energy beat cuts.",
+  "sharpness_score": 5,
+  "motion_level": "dynamic"
+}
+```
+
+| JSON Key | Type & Allowed Values | Purpose |
+|---|---|---|
+| `visual_description` | non-empty string (EN) | Factual description of subjects, actions, lighting, framing, and environment. |
+| `editor_notes` | non-empty string (EN) | Actionable guidance for Module 2: prompt relevance, focus sharpness, mood, cut suitability. |
+| `sharpness_score` | integer `1`–`5` | Sharpness rating (`1` = very blurry/unusable, `3` = acceptable, `5` = razor sharp). |
+| `motion_level` | `"static"` \| `"slow"` \| `"medium"` \| `"dynamic"` | Subject or camera motion intensity. |
+
+---
+
+### Stage 1B — Clip-Level Summary (Module 1)
+
+After all sampled frames of a clip are logged, Rollkomat sends **one lightweight text-only request** summarizing the frame observations (no images attached).
+
+#### What Rollkomat Sends
+- **System Prompt:** `ClipSummarySystemPrompt` (role: *lead assistant video editor*).
+- **User Prompt:** Clip metadata, your scanning focus, and the bulleted list of validated frame observations.
+
+#### Expected JSON Response
+
+```json
+{
+  "clip_summary": "High-energy concert footage featuring a guitarist under vibrant blue and magenta stage lights. The camera pans smoothly across the illuminated crowd before returning to a sharp close-up of the performer.",
+  "overall_editor_notes": "Best usable segment is between 00:00:04:00 and 00:00:09:00 where focus is razor sharp. Avoid the first second due to camera shake.",
+  "tags": ["concert", "guitarist", "stage-lights", "dynamic", "crowd"]
+}
+```
+
+> If the local model fails to return valid summary JSON, Rollkomat applies a **deterministic fallback** built from the validated frame entries so your scan work is never lost.
+
+---
+
+### Stage 2 — Reel Timeline Planning (Module 2, Text LLM)
+
+Module 2's Text LLM **never opens raw video files** — it receives a compact, token-budgeted editorial brief.
+
+#### What Rollkomat Sends
+- **System Prompt:** `ReelAssemblySystemPrompt` (role: *senior short-form video editor*, requires exact short IDs `C01`/`IMG01`, valid time ranges, `MUST_INCLUDE` compliance, locked-slot preservation, and repeat-gap respect).
+- **User Prompt** organized into 5 sections:
+  1. `=== REEL PROJECT PARAMETERS ===` — project name, target duration, orientation, FPS, BPM (with 1-beat duration), `Beat Offset`, `Cut Cadence`, `Minimum Clip Repeat Gap`.
+  2. `=== EDITORIAL PROMPT ===` — your creative editing instructions.
+  3. `=== SLOT PLAN ===` — computed beat-grid slot blueprint.
+  4. `=== LOCKED SLOTS ===` *(during `Regenerate Unlocked`)* — immutable locked shots the AI must not alter.
+  5. `=== AVAILABLE ASSET CATALOG ===` — **compact media catalog** with short IDs (`C01`, `C02`, `IMG01`), automatically compressed within a ~**24,000-character budget** (`6 -> 3 -> 1 -> 0` frames per clip) to fit comfortably inside 12 GB VRAM context limits:
+
+```text
+- IMG01 | STILL_IMAGE | name="intro_logo.png" | default_duration=2s | placement=Start [MUST_INCLUDE]
+- C01 | VIDEO | name="concert_01.mp4" | duration=12.4s | 3840x2160 | 30fps | tags=[concert, guitarist, dynamic] [MUST_INCLUDE]
+  summary: High-energy concert footage featuring a guitarist under vibrant blue and magenta stage lights.
+  editor_notes: Best usable segment is between 00:00:04:00 and 00:00:09:00 where focus is razor sharp.
+  @ 4s (sharp=5/5, motion=dynamic): Wide shot of a rock guitarist illuminated by blue and magenta stage spotlights. | Strong match for beat cuts.
+```
+
+#### Expected JSON Response
+
+```json
+{
+  "slots": [
+    {
+      "slot_index": 1,
+      "asset_id": "IMG01",
+      "duration_beats": 4,
+      "source_in_seconds": 0.0,
+      "source_out_seconds": 2.0,
+      "rationale": "Opening title card placed at Start as requested."
+    },
+    {
+      "slot_index": 2,
+      "asset_id": "C01",
+      "duration_beats": 4,
+      "source_in_seconds": 4.0,
+      "source_out_seconds": 6.0,
+      "rationale": "Sharp dynamic concert shot matching the first strong beat drop."
+    }
+  ]
+}
+```
+
+| Slot Field | Meaning |
+|---|---|
+| `slot_index` | Sequential timeline slot index (`1, 2, 3...`). |
+| `asset_id` | Exact short ID from the catalog (`C01`, `IMG01`). The AI must never invent filenames or paths. |
+| `duration_beats` | Slot duration measured in musical beats. |
+| `source_in_seconds` | In-point in seconds within the source clip (`0.0` for still images). |
+| `source_out_seconds` | Out-point in seconds within the source clip (must satisfy `0 <= SourceIn < SourceOut <= clip.DurationSeconds`). |
+| `rationale` | Concise English note explaining why this shot fits the prompt and rhythm. |
+
+---
+
+### Automatic Error Recovery (1-Shot JSON Repair Retry) & C# Guardrails
+
+Local models occasionally wrap JSON in markdown fences, drop a comma, or pick an out-of-bounds timestamp. Rollkomat protects your workflow at three levels:
+1. **Defensive Parser:** Strips markdown fences and validates every field type and numeric range.
+2. **1-Shot JSON Repair Retry:** On malformed or invalid output, Rollkomat automatically sends a follow-up repair prompt containing the exact validation error and a snippet of the malformed reply so the model can self-correct.
+3. **Deterministic C# Enforcement:** Locked slots are merged deterministically in C#, source ranges are clamped to actual clip durations, and `Minimum Clip Repeat Gap` is enforced.
+
+### Safely Editing Master Prompts in `LM Studio Settings`
+
+You can customize all 3 system prompts in **LM Studio Settings** to match your personal editing taste.
+
+> **Safety Rules for Editing Master Prompts:**
+> - **DO** add stylistic guidance (e.g., *"Prioritize warm golden-hour shots and smiling faces"*, *"Favor slower, cinematic pacing"*).
+> - **DO NOT** rename or remove required JSON keys (`visual_description`, `editor_notes`, `sharpness_score`, `motion_level`, `clip_summary`, `overall_editor_notes`, `tags`, `slots`, `slot_index`, `asset_id`, `duration_beats`, `source_in_seconds`, `source_out_seconds`, `rationale`) or the strict JSON-only output rule.
+> - If an edited prompt causes parse failures, click **`Reset to Default`** to restore the tested built-in prompt immediately.
+
+---
+
+## 8. Technical Glossary (For Video Editing Beginners)
+
+- **Non-Destructive Editing:** Working with metadata and timeline references without ever altering original source files.
+- **Sidecar JSON (`.rollkomat.json`):** A companion metadata file stored beside its video clip so you only need to scan each clip once.
+- **Frame Sampling:** Extracting representative still frames at fixed intervals (e.g., every 2 s) instead of feeding raw video streams into the AI model.
+- **FPS (Frames Per Second) / Timebase:** Number of video frames shown per second (`25`, `30`, `60`, etc.). Matching FPS between Rollkomat and VEGAS Pro 19 keeps cuts crisp and smooth.
+- **NDF Timecode (Non-Drop-Frame):** `HH:MM:SS:FF` timecode notation where no frame numbers are skipped.
+- **BPM (Beats Per Minute):** Musical tempo — how many beats occur per minute.
+- **Beat Grid & Beat Offset:** The musical cut grid aligned to your `.mp3` track; `Beat Offset` shifts the grid to land precisely on the first downbeat.
+- **Cut Cadence:** Cut frequency measured in beats per shot (e.g., `4 beats` = a cut every 4 beats).
+- **Fill (Center Crop) vs Fit (Letterbox):** Two ways to handle aspect-ratio mismatches. *Fill* zooms to fill the screen (cropping edges); *Fit* preserves the whole frame (adding black bars).
+- **Min Repeat Gap:** Minimum seconds on the timeline before the same video clip may be reused.
+- **Overflow Slot (`[Overflow]`):** Extra slot appended beyond target duration when `Must-include` items exceed the base beat grid.
+- **Model Guard / VRAM:** Automatic LM Studio model unloading/loading to prevent out-of-memory errors on consumer GPUs.
+- **Windows DPAPI:** Built-in Windows encryption tied to your user account, used to protect your optional LM Studio Bearer Token.
+
+---
+
+## 9. Troubleshooting
+
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| **Cannot connect to LM Studio** | Local Server is stopped, wrong port, or auth token mismatch. | Start Local Server in LM Studio, verify `Base URL` (usually `http://localhost:1234/v1`), enter `API Bearer Token` if enabled, and click `Test Connection & Load Models`. |
+| **Model load failure / VRAM error** | Selected model exceeds free GPU memory or another large model is loaded. | Pick a smaller quantization (e.g., Q4/Q5), confirm LM Studio supports `/api/v1/models/load`, and close other GPU-heavy apps. |
+| **Frequent invalid JSON from AI** | Small/weak model or accidentally broken Master Prompt. | Click `Reset to Default` in **LM Studio Settings**, or switch to a stronger JSON-capable model (7B+ recommended). |
+| **FFmpeg missing or `pyaaf2` error** | Companion tools have not been installed yet. | Run `powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1` and verify via `Check Python / pyaaf2` in Settings. |
+| **Clips appear grayed-out (`Not analyzed`) in Module 2** | Those clips do not have `.rollkomat.json` sidecar files yet. | Click `Analyze Missing Clips` in Module 2 (or scan the folder in Module 1). |
+| **Only music is audible in VEGAS Pro 19 (silent clips)** | Default `Mute original clip audio (keep tracks)` option was enabled. | This is intentional! Original clip audio is preserved on track `A1` as muted — unmute any event directly in VEGAS Pro 19 whenever needed. |

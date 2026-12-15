@@ -13,6 +13,7 @@ public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
     private readonly DispatcherTimer _previewTimer;
+    private UserGuideWindow? _userGuideWindow;
     private bool _isSynchronizingPasswordBox;
     private bool _isUpdatingSeekSlider;
     private bool _isUserDraggingSeekSlider;
@@ -49,6 +50,33 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.PreviewMediaReady += OnPreviewMediaReady;
         _viewModel.ReelBuilder.SeekPreviewRequested += OnSeekPreviewRequested;
         Closed += OnWindowClosed;
+    }
+
+    private void OnOpenUserGuideClick(object sender, RoutedEventArgs e)
+    {
+        if (_userGuideWindow is { IsLoaded: true })
+        {
+            if (_userGuideWindow.WindowState == WindowState.Minimized)
+            {
+                _userGuideWindow.WindowState = WindowState.Normal;
+            }
+
+            _userGuideWindow.Activate();
+            return;
+        }
+
+        _userGuideWindow = new UserGuideWindow();
+        _userGuideWindow.Closed += OnUserGuideWindowClosed;
+        _userGuideWindow.Show();
+    }
+
+    private void OnUserGuideWindowClosed(object? sender, EventArgs e)
+    {
+        if (_userGuideWindow is not null)
+        {
+            _userGuideWindow.Closed -= OnUserGuideWindowClosed;
+            _userGuideWindow = null;
+        }
     }
 
     private void OnBearerTokenPasswordChanged(object sender, RoutedEventArgs e)
@@ -301,6 +329,13 @@ public partial class MainWindow : Window
         PreviewPlayer.Stop();
         PreviewPlayer.Close();
         PreviewPlayer.Source = null;
+
+        if (_userGuideWindow is { IsLoaded: true })
+        {
+            _userGuideWindow.Closed -= OnUserGuideWindowClosed;
+            _userGuideWindow.Close();
+            _userGuideWindow = null;
+        }
 
         _viewModel.Dispose();
     }

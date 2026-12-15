@@ -24,7 +24,8 @@ This file is the primary entry point and operational contract for every AI agent
 |---|---|
 | `Rollkomat.slnx` | Visual Studio 2026 solution file linking `Rollkomat.App` and `Rollkomat.Core`. |
 | `src/Rollkomat.Core/` | Pure `.NET 10` domain models (`Domain/Scanning/`, `Domain/Assembly/`, `Domain/Export/`), local settings & prompt override store (`Configuration/`), defensive input validation (`Validation/`), read-only FFmpeg/FFprobe media probing, frame sampling, local BPM detection & 540p preview rendering (`Media/`), OpenAI-compatible AI client with LM Studio Model Guard & Master Skill prompts (`Ai/`), Module 1 scanner & sidecar reader/writer (`Scanning/`), Module 2 workspace loader, beat-grid calculator, compact LLM catalog, reel assembly orchestrator & `.rkmproj` store (`Assembly/`), and VEGAS Pro 19 timeline exporters (`Export/`: FCP7 XML, native VEGAS Text EDL, CMX 3600 EDL, and Python `pyaaf2` AAF bridge client). Must remain free of WPF UI dependencies. |
-| `src/Rollkomat.App/` | WPF desktop shell (`Views/` including `MainWindow`, `OverflowExportDialog`, and `ExportSummaryDialog`, `ViewModels/` including `MainWindowViewModel` and `ReelBuilderViewModel`, `Security/` Windows DPAPI token protection, `Services/` modal dialogs, `appsettings.json`). Handles Module 1 scanning UI, Module 2 Reel Builder (Drag & Drop workspace, timeline locking/regeneration, embedded preview player, `.rkmproj` Save/Load, VEGAS Pro 19 export), LM Studio dual-model, `pyaaf2` diagnostics & Master Prompt settings, and async orchestration without blocking the UI thread. |
+| `src/Rollkomat.App/` | WPF desktop shell (`Views/` including `MainWindow`, `UserGuideWindow`, `OverflowExportDialog`, and `ExportSummaryDialog`, `ViewModels/` including `MainWindowViewModel` and `ReelBuilderViewModel`, `Security/` Windows DPAPI token protection, `Services/` modal dialogs and offline Markdown guide loader/renderer, `appsettings.json`). Handles Module 1 scanning UI, Module 2 Reel Builder (Drag & Drop workspace, timeline locking/regeneration, embedded preview player, `.rkmproj` Save/Load, VEGAS Pro 19 export), offline bilingual User Guide reader, LM Studio dual-model, `pyaaf2` diagnostics & Master Prompt settings, and async orchestration without blocking the UI thread. |
+| `docs/` | Bilingual end-user manuals (`USER_GUIDE_PL.md`, `USER_GUIDE_EN.md`) copied to the application output directory for 100% offline in-app Markdown reading and maintained in sync by `scribe`. |
 | `tools/` | Lightweight local Python external-link AAF bridge (`aaf_bridge.py`, `requirements.txt`) invoked via `ArgumentList` for `--check` diagnostics and binary `AAF` export (`pyaaf2`). |
 | `scripts/` | Local developer setup scripts (`setup-tools.ps1` for FFmpeg and `.venv` + `pyaaf2`). |
 | `.agents/` | Role definitions and handoff rules for the 6 collaborating AI agents. |
@@ -43,7 +44,7 @@ This file is the primary entry point and operational contract for every AI agent
 - **XAML files:** Views in `Views/` (`*Window.xaml`, `*View.xaml`) paired with matching ViewModels in `ViewModels/` (`*ViewModel.cs`).
 
 ### Commenting Rules
-- Write all code, comments, identifiers, and documentation **exclusively in English**.
+- Write all code, comments, identifiers, and technical repository documentation (`README.md`, `CHANGELOG.md`, `AGENTS.md`, `DOMAIN_CONTEXT.md`, `bugs.md`) **exclusively in English**. **Scoped exception:** End-user manuals in `docs/USER_GUIDE_PL.md` (Polish) and `docs/USER_GUIDE_EN.md` (English) are maintained bilingually and synchronized by `scribe`.
 - Document public domain types and services with concise XML summary comments (`///`).
 - Inline comments must explain **why** a non-obvious decision, invariant, or format quirk exists (e.g., VEGAS Pro 19 timebase rules, read-only FFmpeg guarantees, or path sanitization rationale) — never narrate obvious syntax.
 
@@ -93,4 +94,4 @@ project-owner (2-3 phase interview + user approval)
 | `programmer` | [programmer.md](.agents/programmer.md) | C# / .NET 10 / WPF / MVVM & local integration implementer | After `git-manager` creates/switches to the feature branch, or when fixing review/QA findings |
 | `code-verificator` | [code-verificator.md](.agents/code-verificator.md) | Architecture, code readability, comments & input-resilience reviewer | After every `programmer` implementation or QA defect fix |
 | `qa-engineer` | [qa-engineer.md](.agents/qa-engineer.md) | Adversarial manual & exploratory QA for Windows desktop, media & VEGAS export | After `code-verificator` approves |
-| `scribe` | [scribe.md](.agents/scribe.md) | `CHANGELOG.md`, `README.md` & `AGENTS.md` synchronizer | Exclusively after `qa-engineer` verifies all tests pass |
+| `scribe` | [scribe.md](.agents/scribe.md) | `CHANGELOG.md`, `README.md`, `AGENTS.md` & bilingual `docs/USER_GUIDE_*.md` synchronizer | Exclusively after `qa-engineer` verifies all tests pass |
