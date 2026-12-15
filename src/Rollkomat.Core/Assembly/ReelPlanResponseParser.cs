@@ -97,7 +97,7 @@ public static class ReelPlanResponseParser
                 double durationBeats = ReadDouble(item, "duration_beats", defaultValue: 4.0);
                 double sourceIn = ReadDouble(item, "source_in_seconds", defaultValue: 0.0);
                 double sourceOut = ReadDouble(item, "source_out_seconds", defaultValue: 0.0);
-                string rationale = ReadString(item, "rationale") ?? "Selected by local AI assembly planner.";
+                string rationale = ReadString(item, "rationale") ?? "Selected by AI assembly planner.";
 
                 if (rationale.Length > MaxRationaleLength)
                 {
@@ -180,7 +180,7 @@ public static class ReelPlanResponseParser
             double durationBeats = ReadDouble(item, "duration_beats", defaultValue: defaultBeats);
             double sourceIn = ReadDouble(item, "source_in_seconds", defaultValue: 0.0);
             double sourceOut = ReadDouble(item, "source_out_seconds", defaultValue: 0.0);
-            string rationale = ReadString(item, "rationale") ?? "Selected by local AI iterative planner.";
+            string rationale = ReadString(item, "rationale") ?? "Selected by AI iterative planner.";
 
             if (rationale.Length > MaxRationaleLength)
             {

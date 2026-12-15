@@ -804,7 +804,7 @@ public sealed class ReelAssemblyOrchestrator
                     activeModelId,
                     [candidate],
                     blueprint.SlotIndex,
-                    failureReason ?? "Unknown local AI error.",
+                    failureReason ?? "Unknown AI error.",
                     excludedAssetPaths,
                     llmState,
                     defects,
@@ -947,7 +947,7 @@ public sealed class ReelAssemblyOrchestrator
                     activeModelId,
                     miniPool,
                     blueprint.SlotIndex,
-                    failureReason ?? "Unknown local AI error.",
+                    failureReason ?? "Unknown AI error.",
                     excludedAssetPaths,
                     llmState,
                     defects,
@@ -1031,7 +1031,7 @@ public sealed class ReelAssemblyOrchestrator
         }
         catch (Exception ex)
         {
-            return (null, $"Local AI request failed: {ex.Message}");
+            return (null, $"AI request failed: {ex.Message}");
         }
 
         if (ReelPlanResponseParser.TryParseSingleSlot(
@@ -1046,7 +1046,7 @@ public sealed class ReelAssemblyOrchestrator
         }
 
         string truncationNote = firstCompletion.WasTruncatedByLength
-            ? " [LM Studio truncated output: finish_reason=length]"
+            ? " [AI server truncated output: finish_reason=length]"
             : string.Empty;
         string detailedFirstError = $"{firstError}{truncationNote}";
 
@@ -1097,7 +1097,7 @@ public sealed class ReelAssemblyOrchestrator
         }
 
         string retryTruncationNote = retryCompletion.WasTruncatedByLength
-            ? " [LM Studio truncated output: finish_reason=length]"
+            ? " [AI server truncated output: finish_reason=length]"
             : string.Empty;
 
         return (null, $"Initial: {detailedFirstError}; Retry: {retryError}{retryTruncationNote}");
@@ -2051,7 +2051,7 @@ public sealed class ReelAssemblyOrchestrator
     }
 
     private static string CleanRationale(string? raw) =>
-        string.IsNullOrWhiteSpace(raw) ? "Selected by local AI assembly planner." : raw.Trim();
+        string.IsNullOrWhiteSpace(raw) ? "Selected by AI assembly planner." : raw.Trim();
 
     private sealed class LlmFaultTracker
     {

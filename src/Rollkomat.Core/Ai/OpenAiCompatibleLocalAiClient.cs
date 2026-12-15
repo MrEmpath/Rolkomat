@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -8,14 +9,33 @@ using Rollkomat.Core.Configuration;
 namespace Rollkomat.Core.Ai;
 
 /// <summary>
-/// OpenAI-compatible HTTP client for LM Studio and compatible local inference servers.
+/// OpenAI-compatible HTTP client for LM Studio and compatible local/online inference servers.
 /// Supports LM Studio native model lifecycle endpoints (/api/v1/models, /api/v1/models/load, /api/v1/models/unload)
 /// for automatic VRAM-safe model switching alongside standard OpenAI /v1/chat/completions requests.
 /// Attaches an Authorization: Bearer header per request only when an API token is configured.
 /// </summary>
 public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
 {
+    private static readonly string[] UnsupportedSeedIndicators =
+    [
+        "unknown name",
+        "cannot find field",
+        "unrecognized request argument",
+        "extra inputs are not permitted",
+        "unknown field",
+        "unknown parameter",
+        "unsupported parameter",
+        "unsupported field",
+        "additional properties are not allowed",
+        "not supported",
+        "not allowed"
+    ];
+
     private readonly HttpClient _httpClient;
+
+    // Caches normalized chat/completions endpoint keys that rejected the optional OpenAI "seed" field
+    // during this session so subsequent requests omit "seed" immediately without extra HTTP 400 round-trips.
+    private readonly ConcurrentDictionary<string, byte> _seedUnsupportedEndpoints = new(StringComparer.OrdinalIgnoreCase);
 
     public OpenAiCompatibleLocalAiClient(HttpClient httpClient)
     {
@@ -539,22 +559,30 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             new { role = "user", content = userMessage }
         ];
 
-        object payload = seed.HasValue
-            ? new
-            {
-                model = activeModel,
-                temperature = safeTemp,
-                seed = seed.Value,
-                messages
-            }
-            : new
-            {
-                model = activeModel,
-                temperature = safeTemp,
-                messages
-            };
+        Uri endpoint = BuildEndpointUri(settings.BaseUrl, "chat/completions");
+        string capabilityKey = GetEndpointCapabilityKey(endpoint);
+        bool includeSeed = seed.HasValue &&
+            !ShouldProactivelyOmitSeed(endpoint) &&
+            !_seedUnsupportedEndpoints.ContainsKey(capabilityKey);
 
-        return await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken);
+        object payload = BuildTextChatCompletionPayload(activeModel, safeTemp, messages, includeSeed ? seed : null);
+        if (!includeSeed)
+        {
+            return await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken, endpoint);
+        }
+
+        try
+        {
+            return await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken, endpoint);
+        }
+        catch (ChatCompletionHttpException ex) when (IsUnsupportedSeedBadRequest(ex.StatusCode, ex.ResponseBody))
+        {
+            // Strict OpenAI-compatible providers may reject the optional "seed" field with HTTP 400.
+            // Cache the endpoint for this session and retry once without "seed".
+            _seedUnsupportedEndpoints.TryAdd(capabilityKey, 0);
+            object fallbackPayload = BuildTextChatCompletionPayload(activeModel, safeTemp, messages, optionalSeed: null);
+            return await SendChatCompletionWithMetadataAsync(settings, fallbackPayload, cancellationToken, endpoint);
+        }
     }
 
     private async Task<NativeModelsQueryResult> QueryNativeModelsAsync(
@@ -752,9 +780,10 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     private async Task<LocalAiTextCompletion> SendChatCompletionWithMetadataAsync(
         LocalAiUserSettings settings,
         object payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Uri? precomputedEndpoint = null)
     {
-        Uri endpoint = BuildEndpointUri(settings.BaseUrl, "chat/completions");
+        Uri endpoint = precomputedEndpoint ?? BuildEndpointUri(settings.BaseUrl, "chat/completions");
         string jsonPayload = JsonSerializer.Serialize(payload);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
@@ -793,13 +822,115 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException(
+                throw new ChatCompletionHttpException(
+                    response.StatusCode,
+                    responseBody,
                     $"AI server '{endpoint.Host}' returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
             }
 
             return ExtractAssistantCompletion(responseBody, stopwatch.Elapsed.TotalSeconds);
         }
     }
+
+    private static object BuildTextChatCompletionPayload(
+        string model,
+        double temperature,
+        object[] messages,
+        int? optionalSeed) =>
+        optionalSeed.HasValue
+            ? new
+            {
+                model,
+                temperature,
+                seed = optionalSeed.Value,
+                messages
+            }
+            : new
+            {
+                model,
+                temperature,
+                messages
+            };
+
+    /// <summary>
+    /// Normalizes a chat/completions endpoint URI into a stable capability-cache key
+    /// (scheme, authority, and trimmed path without query or fragment).
+    /// </summary>
+    internal static string GetEndpointCapabilityKey(Uri endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        return $"{endpoint.GetLeftPart(UriPartial.Authority)}{endpoint.AbsolutePath.TrimEnd('/')}";
+    }
+
+    /// <summary>
+    /// Returns true for known OpenAI-compatible hosts that strictly reject the optional "seed" parameter
+    /// (such as Google Gemini's generativelanguage.googleapis.com OpenAI compatibility endpoint).
+    /// </summary>
+    internal static bool ShouldProactivelyOmitSeed(Uri? endpoint)
+    {
+        if (endpoint is null)
+        {
+            return false;
+        }
+
+        return endpoint.Host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
+               endpoint.Host.EndsWith(".googleapis.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Detects HTTP 400 responses that specifically indicate the server does not recognize or allow the
+    /// optional "seed" field, avoiding false positives on unrelated 400 errors (e.g., invalid model or context limit).
+    /// </summary>
+    internal static bool IsUnsupportedSeedBadRequest(HttpStatusCode statusCode, string? responseBody)
+    {
+        if (statusCode != HttpStatusCode.BadRequest || string.IsNullOrWhiteSpace(responseBody))
+        {
+            return false;
+        }
+
+        if (!ContainsStandaloneSeedToken(responseBody))
+        {
+            return false;
+        }
+
+        foreach (string indicator in UnsupportedSeedIndicators)
+        {
+            if (responseBody.Contains(indicator, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsStandaloneSeedToken(string text)
+    {
+        int searchIndex = 0;
+        while (searchIndex < text.Length)
+        {
+            int matchIndex = text.IndexOf("seed", searchIndex, StringComparison.OrdinalIgnoreCase);
+            if (matchIndex < 0)
+            {
+                return false;
+            }
+
+            bool startBoundary = matchIndex == 0 || !IsWordChar(text[matchIndex - 1]);
+            int endIndex = matchIndex + 4;
+            bool endBoundary = endIndex == text.Length || !IsWordChar(text[endIndex]);
+
+            if (startBoundary && endBoundary)
+            {
+                return true;
+            }
+
+            searchIndex = matchIndex + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     /// <summary>
     /// Builds an OpenAI-compatible endpoint URI. Automatically appends /v1/ when the user configures
@@ -1134,7 +1265,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             choices.ValueKind != JsonValueKind.Array ||
             choices.GetArrayLength() == 0)
         {
-            throw new InvalidOperationException("Local AI response did not contain any choices.");
+            throw new InvalidOperationException("AI response did not contain any choices.");
         }
 
         JsonElement firstChoice = choices[0];
@@ -1143,7 +1274,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         if (!firstChoice.TryGetProperty("message", out JsonElement message) ||
             !message.TryGetProperty("content", out JsonElement content))
         {
-            throw new InvalidOperationException("Local AI response choice is missing 'message.content'.");
+            throw new InvalidOperationException("AI response choice is missing 'message.content'.");
         }
 
         if (content.ValueKind == JsonValueKind.String)
@@ -1166,7 +1297,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             return new LocalAiTextCompletion(builder.ToString().Trim(), finishReason, telemetry);
         }
 
-        throw new InvalidOperationException("Local AI response 'message.content' has an unsupported format.");
+        throw new InvalidOperationException("AI response 'message.content' has an unsupported format.");
     }
 
     private static AiRequestTelemetry ExtractUsageTelemetry(JsonElement root, double elapsedSeconds)
@@ -1228,4 +1359,18 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         int? StatusCode,
         IReadOnlyList<LocalAiModelInfo> Models,
         string ErrorDetail);
+
+    private sealed class ChatCompletionHttpException : InvalidOperationException
+    {
+        public ChatCompletionHttpException(HttpStatusCode statusCode, string responseBody, string message)
+            : base(message)
+        {
+            StatusCode = statusCode;
+            ResponseBody = responseBody ?? string.Empty;
+        }
+
+        public HttpStatusCode StatusCode { get; }
+
+        public string ResponseBody { get; }
+    }
 }
