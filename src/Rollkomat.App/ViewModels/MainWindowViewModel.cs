@@ -37,6 +37,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _resetFrameMasterPromptCommand;
     private readonly RelayCommand _resetSummaryMasterPromptCommand;
     private readonly RelayCommand _resetAssemblyMasterPromptCommand;
+    private readonly RelayCommand _resetVarietyPresetsCommand;
     private readonly AsyncRelayCommand _startScanCommand;
     private readonly RelayCommand _cancelScanCommand;
 
@@ -109,6 +110,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _clipSummaryMasterPrompt = loadedAi.EffectiveClipSummaryPrompt;
         _reelAssemblyMasterPrompt = loadedAi.EffectiveReelAssemblyPrompt;
 
+        LoadVarietyPresetRows(loadedAi.EffectiveVarietyPresets);
+
         AddModelIfMissing(_selectedModelId);
         AddModelIfMissing(_selectedModule2ModelId);
 
@@ -168,6 +171,15 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             },
             canExecute: () => !IsAnyOperationBusy);
 
+        _resetVarietyPresetsCommand = new RelayCommand(
+            () =>
+            {
+                LoadVarietyPresetRows(ReelVarietyPresetDefaults.CreateDefaults());
+                ReelBuilder.RefreshVarietyPresetOptions();
+                SettingsStatusText = "Module 2 variety presets restored to defaults (click 'Save Settings & Master Prompts' to persist).";
+            },
+            canExecute: () => !IsAnyOperationBusy);
+
         BrowseScanFolderCommand = new RelayCommand(BrowseScanFolder, canExecute: () => !IsAnyOperationBusy);
         _startScanCommand = new AsyncRelayCommand(
             StartScanAsync,
@@ -192,6 +204,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public string LocalSettingsFilePath => _aiSettingsStore.SettingsFilePath;
 
     public ObservableCollection<string> AvailableModels { get; } = [];
+
+    public ObservableCollection<VarietyPresetItemViewModel> VarietyPresets { get; } = [];
 
     public ObservableCollection<string> ScanLogEntries { get; } = [];
 
@@ -341,6 +355,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public ICommand ResetFrameMasterPromptCommand => _resetFrameMasterPromptCommand;
     public ICommand ResetSummaryMasterPromptCommand => _resetSummaryMasterPromptCommand;
     public ICommand ResetAssemblyMasterPromptCommand => _resetAssemblyMasterPromptCommand;
+    public ICommand ResetVarietyPresetsCommand => _resetVarietyPresetsCommand;
 
     public string GetInitialBearerToken() => _bearerTokenInput;
 
@@ -469,6 +484,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             ? string.Empty
             : (ReelAssemblyMasterPrompt?.Trim() ?? string.Empty);
 
+        IReadOnlyList<ReelVarietyPreset> presets = VarietyPresets.Count > 0
+            ? VarietyPresets.Select(p => p.ToPresetForValidation()).ToArray()
+            : ReelVarietyPresetDefaults.CreateDefaults();
+
         return new LocalAiUserSettings(
             BaseUrl: LocalAiBaseUrl?.Trim() ?? string.Empty,
             ModelId: SelectedModelId?.Trim() ?? string.Empty,
@@ -476,7 +495,19 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             Module2ModelId: SelectedModule2ModelId?.Trim() ?? string.Empty,
             FrameAnalysisMasterPrompt: frameOverride,
             ClipSummaryMasterPrompt: summaryOverride,
-            ReelAssemblyMasterPrompt: assemblyOverride);
+            ReelAssemblyMasterPrompt: assemblyOverride,
+            VarietyPresets: presets);
+    }
+
+    private void LoadVarietyPresetRows(IReadOnlyList<ReelVarietyPreset> presets)
+    {
+        VarietyPresets.Clear();
+        foreach (ReelVarietyPreset preset in presets)
+        {
+            VarietyPresets.Add(new VarietyPresetItemViewModel(
+                preset,
+                onChanged: () => ReelBuilder?.RefreshVarietyPresetOptions()));
+        }
     }
 
     private VideoScanRequest BuildCurrentModule1ScanDefaults()
@@ -609,9 +640,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         {
             _aiSettingsStore.Save(candidate);
             HasSavedBearerToken = candidate.HasBearerToken;
+            ReelBuilder.RefreshVarietyPresetOptions();
             SettingsStatusText = candidate.HasBearerToken
-                ? $"Settings & Master Prompts saved to '{LocalSettingsFilePath}' (Bearer token encrypted via Windows DPAPI)."
-                : $"Settings & Master Prompts saved to '{LocalSettingsFilePath}' (no Bearer token stored).";
+                ? $"Settings, Variety Presets & Master Prompts saved to '{LocalSettingsFilePath}' (Bearer token encrypted via Windows DPAPI)."
+                : $"Settings, Variety Presets & Master Prompts saved to '{LocalSettingsFilePath}' (no Bearer token stored).";
             OnPropertyChanged(nameof(TokenStatusSummary));
             OnPropertyChanged(nameof(ActiveAiSummary));
         }
@@ -824,6 +856,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _resetFrameMasterPromptCommand.RaiseCanExecuteChanged();
         _resetSummaryMasterPromptCommand.RaiseCanExecuteChanged();
         _resetAssemblyMasterPromptCommand.RaiseCanExecuteChanged();
+        _resetVarietyPresetsCommand.RaiseCanExecuteChanged();
         (BrowseScanFolderCommand as RelayCommand)?.RaiseCanExecuteChanged();
         ReelBuilder.RefreshCommandStates();
     }

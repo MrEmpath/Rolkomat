@@ -145,17 +145,27 @@ Możesz dodawać pliki przyciskami lub **przeciągając je bezpośrednio z Ekspl
    - Wartości stałe: **`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats** (np. przy 120 BPM jedno uderzenie trwa 0,5 s, więc `4 beats` to cięcie co 2 sekundy).
    - **`AI Mode`:** Model AI sam dobiera dynamiczne długości ujęć w oparciu o rytm (np. krótsze ujęcia w dynamicznych momentach, dłuższe w spokojniejszych).
 
-### Krok 4: Generowanie, polityka Overflow, blokowanie ujęć i podgląd
+### Krok 4: Wariantywność krok po kroku, generowanie, odporność na błędy, blokowanie ujęć i podgląd
 
-1. Wpisz **Editorial / Assembly Prompt** (instrukcję montażową, np. *„Zacznij od planszy tytułowej, potem spokojne krajobrazy, a od połowy przyspiesz z dynamicznymi ujęciami akcji”*) i kliknij **`Generate Reel`**.
-2. **Ostrzeżenie `Must-include` Overflow:** Jeśli zaznaczyłeś więcej pozycji `Required`, niż mieści się w docelowym czasie rolki, program wyświetli ostrzeżenie z wyborem:
+1. **Wybierz tryb losowania klipów, poziom wariantywności i ziarno (`Seed`):**
+   - **Clip Selection Mode (Slot-by-Slot):**
+     - **Mini-Pool Iterative:** dla każdego slotu losuje małą paczkę sprawnych, przeskanowanych klipów z Workspace i prosi lokalny model LLM o wybór najlepszego ujęcia w krótkiej odpowiedzi JSON (szybkie i odporne na ucinanie dużego JSON-a).
+     - **Single-Clip Iterative:** losuje po 1 przeskanowanym klipie na zapytanie, sprawdza czy pasuje do promptu (`match: true/false`), a jeśli nie pasuje — losuje kolejny aż do znalezienia trafienia.
+   - **Variety Level:** wybierz jeden z 4 edytowalnych poziomów skonfigurowanych w zakładce **`LM Studio Settings` -> Module 2 Variety Presets** (`Temperature` `0.0–1.5`, rozmiar mini-puli `2–8`, polityka wyboru kadru `source_in` oraz unikanie klipów z poprzedniej generacji). Aktywne parametry wyświetlają się na żywo pod listą.
+   - **Seed:** pozostaw puste, aby przy każdym kliknięciu generować nowe losowe ziarno (duża różnorodność na tym samym prompcie), albo wpisz dodatnią liczbę całkowitą, aby odtworzyć dany układ.
+2. Wpisz **Editorial / Assembly Prompt** (instrukcję montażową, np. *„Zacznij od planszy tytułowej, potem spokojne krajobrazy, a od połowy przyspiesz z dynamicznymi ujęciami akcji”*) i kliknij **`Generate Reel`**.
+3. **Obsługa wadliwych plików i sprawdzanie statusu LM Studio:**
+   - Jeśli **zwykły (odblokowany, opcjonalny)** plik zniknął z dysku, ma 0 bajtów, uszkodzony sidecar lub wywoła błąd FFmpeg podczas podglądu, Rollkomat zapisuje jego dokładną nazwę, pełną ścieżkę i przyczynę oraz **automatycznie bez pytania losuje inny przeskanowany plik z Workspace**, kontynuując operację.
+   - Jeśli wadliwy plik jest oznaczony jako **`Must-include`** lub **`Locked`**, Rollkomat **natychmiast przerywa** montaż albo renderowanie podglądu i wyświetla pełny, **kopiowalny raport diagnostyczny** (zaznaczalne pole statusu + przycisk **`Copy Status / Error`**), abyś wiedział, który dokładnie plik wymaga naprawy.
+   - Jeśli lokalny model zwróci ucięty (`finish_reason=length`) lub błędny JSON dla pojedynczego slotu, Rollkomat robi 1 zwartą próbę naprawczą, zapisuje błąd i losuje kolejny klip; przy powtarzających się kolejnych błędach LLM automatycznie sprawdza status LM Studio i przerywa operację z raportem, jeśli serwer lub model przestał odpowiadać.
+4. **Ostrzeżenie `Must-include` Overflow:** Jeśli zaznaczyłeś więcej pozycji `Required`, niż mieści się w docelowym czasie rolki, program wyświetli ostrzeżenie z wyborem:
    - **Cancel** — możesz odznaczyć część pozycji lub wydłużyć `Target Duration`.
    - **Generate with Overflow** — program wygeneruje dodatkowe sloty poza docelowym czasem i oznaczy je wyraźną etykietą **`[Overflow]`**, abyś mógł je przejrzeć i ręcznie usunąć niepotrzebne przyciskiem **`Remove Slot`**.
-3. **Iteracyjne dopracowywanie (`Lock / Unlock` i `Regenerate Unlocked`):**
-   - Jeśli np. sloty 1, 3 i 5 wyglądają świetnie, ale reszta Ci nie pasuje — zaznacz je jako **Locked**.
-   - Kliknij **`Regenerate Unlocked`**. Rollkomat wyśle do AI informację o zablokowanych ujęciach jako niezmiennym kontekście, a po otrzymaniu odpowiedzi **deterministycznie scali** w C# nowe propozycje tylko w odblokowanych miejscach. Twoje zablokowane ujęcia i synchronizacja z muzyką pozostaną nienaruszone!
-4. **Szybki podgląd 540p:** Rollkomat składa tymczasowy podgląd `.mp4` w rozdzielczości 540p (`ultrafast`, w `%TEMP%\Rollkomat\preview-<guid>`) z uwzględnieniem orientacji (`9:16`/`16:9`), skalowania (`Fill`/`Fit`) i wyciszonego oryginalnego audio + muzyki `.mp3`. Kliknięcie dowolnego wiersza na liście ujęć natychmiast przewija odtwarzacz do tego miejsca.
-5. **Zapis i odczyt projektu (`.rkmproj`):** Przyciski **Save Project / Load Project** zapisują cały stan projektu (listę zasobów, zablokowane ujęcia, ustawienia BPM i prompty) w osobnym pliku `.rkmproj` — całkowicie niezależnym od oryginalnych mediów i sidecarów `.rollkomat.json`.
+5. **Iteracyjne dopracowywanie (`Lock / Unlock` i `Regenerate Unlocked`):**
+   - Zaznacz udane ujęcia jako **Locked**.
+   - Kliknij **`Regenerate Unlocked`**. Rollkomat zachowuje zablokowane sloty bez zmian i iteracyjnie losuje nowe ujęcia wyłącznie w odblokowanych miejscach przy zachowaniu `Must-include`, pozycjonowania `Start`/`End` oraz `Min Repeat Gap`.
+6. **Szybki podgląd 540p:** Rollkomat składa tymczasowy podgląd `.mp4` w rozdzielczości 540p (`ultrafast`, w `%TEMP%\Rollkomat\preview-<guid>`) z uwzględnieniem orientacji (`9:16`/`16:9`), skalowania (`Fill`/`Fit`) i wyciszonego oryginalnego audio + muzyki `.mp3`. Kliknięcie dowolnego wiersza na liście ujęć natychmiast przewija odtwarzacz do tego miejsca.
+7. **Zapis i odczyt projektu (`.rkmproj`):** Przyciski **Save Project / Load Project** zapisują cały stan projektu (listę zasobów, zablokowane ujęcia, ustawienia BPM i prompty) w osobnym pliku `.rkmproj` — całkowicie niezależnym od oryginalnych mediów i sidecarów `.rollkomat.json`.
 
 ---
 

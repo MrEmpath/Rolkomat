@@ -65,6 +65,16 @@ public sealed class ReelProjectValidator
             request.CutCadence,
             errors);
 
+        if (!Enum.IsDefined(request.SelectionMode))
+        {
+            errors.Add("Selected iterative clip selection mode is not supported.");
+        }
+
+        if (!Enum.IsDefined(request.VarietyLevel))
+        {
+            errors.Add("Selected reel variety level is not supported.");
+        }
+
         ValidateNumericRange(request.TargetDurationSeconds, MinTargetDurationSeconds, MaxTargetDurationSeconds, "Target reel duration", "seconds", errors);
         ValidateNumericRange(request.MinRepeatGapSeconds, MinRepeatGapSeconds, MaxRepeatGapSeconds, "Minimum clip repeat gap", "seconds", errors);
         ValidateNumericRange(request.AudioStartOffsetSeconds, 0.0, MaxAudioStartOffsetSeconds, "Audio start offset", "seconds", errors);

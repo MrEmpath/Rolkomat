@@ -9,13 +9,20 @@ using Rollkomat.Core.Validation;
 namespace Rollkomat.Core.Assembly;
 
 /// <summary>
-/// Coordinates Module 2 beat-aware reel timeline generation and selective unlocked-slot regeneration:
-/// defensive validation -> capacity &amp; overflow check -> LM Studio Model Guard ->
-/// token-budgeted catalog build -> local Text LLM call (+ 1 JSON-repair retry) ->
+/// Coordinates Module 2 beat-aware iterative reel timeline generation and selective unlocked-slot regeneration:
+/// defensive validation -> pre-flight defective-file check -> LM Studio Model Guard ->
+/// seed-driven slot-by-slot random candidate drawing (Single-Clip or Mini-Pool) with configurable Variety Presets ->
+/// per-slot compact LLM call (+ 1 compact JSON-repair retry, defective clip exclusion &amp; LM Studio health check) ->
 /// deterministic C# locking, bounds clamping, placement pinning, Must-include &amp; repeat-gap enforcement.
 /// </summary>
 public sealed class ReelAssemblyOrchestrator
 {
+    private const int MaxSingleClipAttemptsPerSlot = 5;
+    private const int MaxMiniPoolRetriesPerSlot = 4;
+    private const int ConsecutiveLlmFailureHealthCheckThreshold = 3;
+    private const int MaxConsecutiveLlmFailuresBeforeAbort = 6;
+    private const int MaxAdaptiveSlotsSafetyCap = 120;
+
     private readonly ReelProjectValidator _projectValidator;
     private readonly LocalAiSettingsValidator _aiSettingsValidator;
     private readonly ILocalAiClient _aiClient;
@@ -39,7 +46,9 @@ public sealed class ReelAssemblyOrchestrator
         IProgress<ReelOperationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        ValidationResult projectValidation = _projectValidator.ValidateAssemblyRequest(request, requireExistingPaths: true);
+        // Validate syntax, ranges, enums, and path safety first; disk existence & sidecar health are handled
+        // immediately below so optional defective files can be logged and auto-substituted without aborting.
+        ValidationResult projectValidation = _projectValidator.ValidateAssemblyRequest(request, requireExistingPaths: false);
         if (!projectValidation.IsValid)
         {
             throw new ArgumentException(string.Join(" ", projectValidation.Errors), nameof(request));
@@ -51,11 +60,14 @@ public sealed class ReelAssemblyOrchestrator
             throw new ArgumentException(string.Join(" ", aiValidation.Errors), nameof(aiSettings));
         }
 
-        // Deduplicate normalized asset paths defensively so callers or loaded projects can never trigger dictionary collisions.
-        IReadOnlyList<LoadedWorkspaceAsset> deduplicatedAssets = DeduplicateReadyAssets(request.ReadyAssets);
-        ReelAssemblyRequest normalizedRequest = request with { ReadyAssets = deduplicatedAssets };
-
+        var defects = new List<AssemblyDefectRecord>();
         var warnings = new List<string>();
+
+        // Pre-flight check: abort immediately if any Must-include or Locked asset is missing/corrupted,
+        // otherwise log defective optional files and exclude them so assembly continues with healthy scanned clips.
+        IReadOnlyList<LoadedWorkspaceAsset> healthyAssets = ValidateAndFilterAssetsPreFlight(request, defects, warnings, progress);
+
+        ReelAssemblyRequest normalizedRequest = request with { ReadyAssets = healthyAssets };
         double fps = ReelFormatCatalog.ToFramesPerSecond(normalizedRequest.FrameRate);
         ReelCapacityAnalysis capacity = BeatGridCalculator.AnalyzeCapacity(normalizedRequest);
 
@@ -71,7 +83,14 @@ public sealed class ReelAssemblyOrchestrator
             {
                 warnings.Add("All timeline slots are currently locked. Unlock at least one slot before regenerating.");
                 progress?.Report(new ReelOperationProgress(100.0, warnings[0], IsWarning: true));
-                return new ReelAssemblyResult(normalizedRequest.ExistingSlots, aiSettings.EffectiveModule2ModelId, false, warnings);
+                return new ReelAssemblyResult(
+                    normalizedRequest.ExistingSlots,
+                    aiSettings.EffectiveModule2ModelId,
+                    ModelWasSwitched: false,
+                    Warnings: warnings,
+                    SeedUsed: normalizedRequest.RandomSeed ?? 0,
+                    Defects: defects,
+                    DiagnosticReport: BuildDiagnosticReport(defects, lmStudioStatusNote: null));
             }
         }
         else if (capacity.HasMustIncludeOverflow && !normalizedRequest.AllowMustIncludeOverflow)
@@ -85,16 +104,17 @@ public sealed class ReelAssemblyOrchestrator
             warnings.Add(capacity.AdvisoryMessage);
         }
 
-        // Assign deterministic short IDs (C01..CN, IMG01..IMGN) for the LLM prompt.
-        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets = WorkspaceAssetLoader.AssignCatalogIds(deduplicatedAssets);
-        var assetById = numberedAssets.ToDictionary(a => a.CatalogId, StringComparer.OrdinalIgnoreCase);
-        var assetByPath = numberedAssets.ToDictionary(
-            a => Path.GetFullPath(a.Asset.FilePath.Trim()),
-            StringComparer.OrdinalIgnoreCase);
+        int effectiveSeed = normalizedRequest.RandomSeed ?? Random.Shared.Next(1, int.MaxValue);
+        var rng = new Random(effectiveSeed);
+        ReelVarietyPreset varietyPreset = aiSettings.GetVarietyPreset(normalizedRequest.VarietyLevel);
 
-        // Enforce LM Studio Model Guard before sending the assembly prompt.
-        progress?.Report(new ReelOperationProgress(10.0, $"Model Guard: verifying Module 2 preferred model '{aiSettings.EffectiveModule2ModelId}'..."));
-        var guardProgress = new Progress<string>(msg => progress?.Report(new ReelOperationProgress(15.0, msg)));
+        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets = WorkspaceAssetLoader.AssignCatalogIds(healthyAssets);
+
+        // Enforce LM Studio Model Guard before sending any assembly prompts.
+        progress?.Report(new ReelOperationProgress(
+            8.0,
+            $"Model Guard: verifying Module 2 preferred model '{aiSettings.EffectiveModule2ModelId}'..."));
+        var guardProgress = new Progress<string>(msg => progress?.Report(new ReelOperationProgress(12.0, msg)));
 
         ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
             aiSettings,
@@ -108,376 +128,1208 @@ public sealed class ReelAssemblyOrchestrator
         }
 
         string activeModelId = guardResult.ActiveModelId;
-        progress?.Report(new ReelOperationProgress(30.0, "Building compact asset catalog and beat grid for local LLM..."));
+        progress?.Report(new ReelOperationProgress(
+            16.0,
+            $"Starting {ReelFormatCatalog.GetSelectionModeDisplayName(normalizedRequest.SelectionMode)} " +
+            $"| Seed: {effectiveSeed} | {varietyPreset.Name} ({varietyPreset.FormatParameterSummary()})"));
 
-        string compactCatalog = ReelCatalogBuilder.BuildCompactCatalog(numberedAssets);
-        IReadOnlyList<SlotBlueprint> fixedBlueprints = Array.Empty<SlotBlueprint>();
-        string? lockedSlotsContext = null;
-        string slotPlanSummary;
-
-        if (normalizedRequest.RegenerateUnlockedOnly && normalizedRequest.ExistingSlots is not null)
-        {
-            lockedSlotsContext = BuildLockedSlotsContext(normalizedRequest.ExistingSlots, assetByPath);
-            slotPlanSummary = BuildRegenerationSlotSummary(normalizedRequest.ExistingSlots, capacity.BeatDurationSeconds);
-        }
-        else if (normalizedRequest.CutCadence == CutCadenceMode.AiAdaptive)
-        {
-            slotPlanSummary = BuildAdaptiveSlotSummary(normalizedRequest, capacity);
-        }
-        else
-        {
-            int extraOverflow = normalizedRequest.AllowMustIncludeOverflow ? capacity.EstimatedOverflowSlotCount : 0;
-            fixedBlueprints = BeatGridCalculator.BuildFixedCadenceBlueprints(
-                normalizedRequest.TargetDurationSeconds,
-                capacity.EffectiveBpm,
-                normalizedRequest.BeatOffsetSeconds,
-                normalizedRequest.CutCadence,
-                fps,
-                extraOverflowSlots: extraOverflow);
-            slotPlanSummary = BuildFixedSlotSummary(fixedBlueprints, capacity.EffectiveBpm);
-        }
-
-        string userMessage = MasterSkillPrompts.BuildReelAssemblyUserMessage(
+        IReadOnlyList<TimelineSlot> assembledSlots = await AssembleIterativelyAsync(
             normalizedRequest,
-            capacity.EffectiveBpm,
-            slotPlanSummary,
-            compactCatalog,
-            lockedSlotsContext);
-
-        progress?.Report(new ReelOperationProgress(50.0, $"Requesting beat-aware reel timeline from '{activeModelId}'..."));
-        IReadOnlyList<RawAiSlotSuggestion> aiSuggestions = await RequestTimelineWithSingleRetryAsync(
             aiSettings,
             activeModelId,
-            userMessage,
+            varietyPreset,
+            effectiveSeed,
+            rng,
+            capacity,
+            numberedAssets,
+            fps,
+            defects,
+            warnings,
             progress,
             cancellationToken);
 
-        progress?.Report(new ReelOperationProgress(82.0, "Validating shot bounds, locks, Must-include assets, and repeat gaps..."));
+        string? diagnosticReport = BuildDiagnosticReport(defects, lmStudioStatusNote: null);
+        if (defects.Count > 0)
+        {
+            warnings.Add($"Detected and auto-substituted {defects.Count} defective/problematic file(s) during assembly. See diagnostic report/log for details.");
+        }
 
-        IReadOnlyList<TimelineSlot> assembledSlots = normalizedRequest.RegenerateUnlockedOnly && normalizedRequest.ExistingSlots is not null
-            ? MergeRegeneratedSlots(
-                normalizedRequest,
-                capacity,
-                normalizedRequest.ExistingSlots,
-                aiSuggestions,
-                numberedAssets,
-                assetById,
-                assetByPath,
-                fps,
-                warnings)
-            : BuildFullTimeline(
-                normalizedRequest,
-                capacity,
-                fixedBlueprints,
-                aiSuggestions,
-                numberedAssets,
-                assetById,
-                fps,
-                warnings);
+        progress?.Report(new ReelOperationProgress(
+            100.0,
+            $"Timeline ready: {assembledSlots.Count} slot(s) assembled (Seed: {effectiveSeed}, {varietyPreset.Name})."));
 
-        progress?.Report(new ReelOperationProgress(100.0, $"Timeline ready: {assembledSlots.Count} slot(s) assembled."));
         return new ReelAssemblyResult(
             Slots: assembledSlots,
             ModelUsed: activeModelId,
             ModelWasSwitched: guardResult.SwitchedModels,
-            Warnings: warnings);
+            Warnings: warnings,
+            SeedUsed: effectiveSeed,
+            Defects: defects,
+            DiagnosticReport: diagnosticReport);
     }
 
-    private async Task<IReadOnlyList<RawAiSlotSuggestion>> RequestTimelineWithSingleRetryAsync(
+    private static IReadOnlyList<LoadedWorkspaceAsset> ValidateAndFilterAssetsPreFlight(
+        ReelAssemblyRequest request,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress)
+    {
+        var lockedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (request.RegenerateUnlockedOnly && request.ExistingSlots is not null)
+        {
+            foreach (TimelineSlot lockedSlot in request.ExistingSlots.Where(s => s.IsLocked))
+            {
+                string fullLocked = Path.GetFullPath(lockedSlot.AssetFilePath.Trim());
+                lockedPaths.Add(fullLocked);
+
+                string? lockedDefectReason = CheckFileHealthOnDisk(fullLocked, lockedSlot.AssetKind, sidecar: null, requireSidecar: false);
+                if (lockedDefectReason is not null)
+                {
+                    var defect = new AssemblyDefectRecord(
+                        Stage: "Pre-flight Locked Slot Check",
+                        AssetDisplayName: lockedSlot.AssetDisplayName,
+                        AssetFilePath: fullLocked,
+                        IsMustInclude: false,
+                        IsLocked: true,
+                        Reason: lockedDefectReason,
+                        WasAutoSubstituted: false);
+                    defects.Add(defect);
+
+                    string report = BuildDiagnosticReport(defects, lmStudioStatusNote: null) ?? defect.ToDiagnosticLine();
+                    throw new ReelAssemblyFaultException(
+                        $"Assembly aborted: locked slot #{lockedSlot.SlotIndex} ('{lockedSlot.AssetDisplayName}') is defective: {lockedDefectReason}",
+                        report,
+                        defects);
+                }
+            }
+        }
+
+        // Check any non-ready Must-include items reported in AllWorkspaceAssets (for example MissingOnDisk / InvalidSidecar).
+        if (request.AllWorkspaceAssets is not null)
+        {
+            foreach (LoadedWorkspaceAsset item in request.AllWorkspaceAssets)
+            {
+                if (item is null || item.Asset is null || item.Status == WorkspaceAssetStatus.Ready)
+                {
+                    continue;
+                }
+
+                string rawPath = item.Asset.FilePath?.Trim() ?? string.Empty;
+                string normalizedPath = ReelProjectValidator.IsSafeAbsolutePath(rawPath, out _)
+                    ? Path.GetFullPath(rawPath)
+                    : rawPath;
+                bool isLocked = lockedPaths.Contains(normalizedPath);
+                if (item.Asset.IsMustInclude || isLocked)
+                {
+                    var defect = new AssemblyDefectRecord(
+                        Stage: "Pre-flight Workspace Check",
+                        AssetDisplayName: item.DisplayName,
+                        AssetFilePath: normalizedPath,
+                        IsMustInclude: item.Asset.IsMustInclude,
+                        IsLocked: isLocked,
+                        Reason: $"{item.Status}: {item.StatusMessage}",
+                        WasAutoSubstituted: false);
+                    defects.Add(defect);
+
+                    string report = BuildDiagnosticReport(defects, lmStudioStatusNote: null) ?? defect.ToDiagnosticLine();
+                    throw new ReelAssemblyFaultException(
+                        $"Assembly aborted: required asset '{item.DisplayName}' is not usable ({item.Status}: {item.StatusMessage}).",
+                        report,
+                        defects);
+                }
+            }
+        }
+
+        IReadOnlyList<LoadedWorkspaceAsset> deduplicated = DeduplicateReadyAssets(request.ReadyAssets);
+        var healthy = new List<LoadedWorkspaceAsset>(deduplicated.Count);
+
+        foreach (LoadedWorkspaceAsset asset in deduplicated)
+        {
+            string fullPath = asset.Asset.FilePath;
+            bool isLocked = lockedPaths.Contains(fullPath);
+            string? defectReason = CheckFileHealthOnDisk(
+                fullPath,
+                asset.Asset.Kind,
+                asset.Sidecar,
+                requireSidecar: asset.Asset.Kind == WorkspaceAssetKind.Video);
+
+            if (defectReason is null)
+            {
+                healthy.Add(asset);
+                continue;
+            }
+
+            if (asset.Asset.IsMustInclude || isLocked)
+            {
+                var defect = new AssemblyDefectRecord(
+                    Stage: "Pre-flight Asset Integrity",
+                    AssetDisplayName: asset.DisplayName,
+                    AssetFilePath: fullPath,
+                    IsMustInclude: asset.Asset.IsMustInclude,
+                    IsLocked: isLocked,
+                    Reason: defectReason,
+                    WasAutoSubstituted: false);
+                defects.Add(defect);
+
+                string report = BuildDiagnosticReport(defects, lmStudioStatusNote: null) ?? defect.ToDiagnosticLine();
+                throw new ReelAssemblyFaultException(
+                    $"Assembly aborted: required asset '{asset.DisplayName}' is defective ({defectReason}).",
+                    report,
+                    defects);
+            }
+
+            // Optional unlocked asset: log defect, exclude it, and proceed automatically with remaining healthy clips.
+            var skippedDefect = new AssemblyDefectRecord(
+                Stage: "Pre-flight Asset Integrity",
+                AssetDisplayName: asset.DisplayName,
+                AssetFilePath: fullPath,
+                IsMustInclude: false,
+                IsLocked: false,
+                Reason: defectReason,
+                WasAutoSubstituted: true);
+            defects.Add(skippedDefect);
+            warnings.Add(skippedDefect.ToDiagnosticLine());
+            progress?.Report(new ReelOperationProgress(6.0, skippedDefect.ToDiagnosticLine(), IsWarning: true));
+        }
+
+        if (healthy.Count == 0)
+        {
+            string report = BuildDiagnosticReport(defects, lmStudioStatusNote: null)
+                            ?? "No healthy scanned assets remain in the workspace.";
+            throw new ReelAssemblyFaultException(
+                "Assembly aborted: no healthy scanned assets remain in the workspace after pre-flight validation.",
+                report,
+                defects);
+        }
+
+        return healthy;
+    }
+
+    private static string? CheckFileHealthOnDisk(
+        string fullPath,
+        WorkspaceAssetKind kind,
+        ClipSidecarDocument? sidecar,
+        bool requireSidecar)
+    {
+        if (!File.Exists(fullPath))
+        {
+            return "Source file no longer exists on disk.";
+        }
+
+        try
+        {
+            var fileInfo = new FileInfo(fullPath);
+            if (fileInfo.Length <= 0)
+            {
+                return "Source file is empty (0 bytes).";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"Cannot access source file metadata: {ex.Message}";
+        }
+
+        if (kind == WorkspaceAssetKind.Video && requireSidecar)
+        {
+            if (sidecar is null)
+            {
+                return "Missing parsed .rollkomat.json sidecar data.";
+            }
+
+            if (sidecar.TechnicalMetadata is null ||
+                !double.IsFinite(sidecar.TechnicalMetadata.DurationSeconds) ||
+                sidecar.TechnicalMetadata.DurationSeconds <= 0.05)
+            {
+                return "Sidecar technical metadata has invalid or zero duration.";
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<IReadOnlyList<TimelineSlot>> AssembleIterativelyAsync(
+        ReelAssemblyRequest request,
         LocalAiUserSettings aiSettings,
         string activeModelId,
-        string userMessage,
+        ReelVarietyPreset preset,
+        int effectiveSeed,
+        Random rng,
+        ReelCapacityAnalysis capacity,
+        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
+        double fps,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
         IProgress<ReelOperationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        string systemPrompt = aiSettings.EffectiveReelAssemblyPrompt;
+        var workingSlots = new List<TimelineSlot>();
+        var excludedAssetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var llmState = new LlmFaultTracker();
 
-        string rawFirst = await _aiClient.CompleteTextRawAsync(
-            aiSettings,
-            systemPrompt,
-            userMessage,
-            cancellationToken,
-            modelIdOverride: activeModelId);
-
-        if (ReelPlanResponseParser.TryParse(rawFirst, out IReadOnlyList<RawAiSlotSuggestion> firstParsed, out string firstError))
+        if (request.RegenerateUnlockedOnly && request.ExistingSlots is not null)
         {
-            return firstParsed;
+            IReadOnlyList<TimelineSlot> existing = request.ExistingSlots;
+            IReadOnlyList<TimelineSlot> allLockedSlots = existing.Where(s => s.IsLocked).ToArray();
+            int unlockedTotal = existing.Count(s => !s.IsLocked);
+            int unlockedProcessed = 0;
+
+            for (int i = 0; i < existing.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                TimelineSlot slot = existing[i];
+                if (slot.IsLocked)
+                {
+                    // HARD INVARIANT: locked slots are preserved verbatim without any AI mutation.
+                    workingSlots.Add(slot with { SlotIndex = i + 1 });
+                    continue;
+                }
+
+                unlockedProcessed++;
+                double pct = 20.0 + ((double)unlockedProcessed / Math.Max(1, unlockedTotal)) * 65.0;
+                progress?.Report(new ReelOperationProgress(
+                    Math.Round(pct, 1),
+                    $"Regenerating unlocked slot #{i + 1} ({unlockedProcessed}/{unlockedTotal})..."));
+
+                var contextSlots = new List<TimelineSlot>(workingSlots.Count + allLockedSlots.Count);
+                contextSlots.AddRange(workingSlots);
+                foreach (TimelineSlot locked in allLockedSlots)
+                {
+                    if (locked.SlotIndex > slot.SlotIndex)
+                    {
+                        contextSlots.Add(locked);
+                    }
+                }
+
+                var bp = new SlotBlueprint(
+                    SlotIndex: i + 1,
+                    TimelineStartSeconds: slot.TimelineStartSeconds,
+                    TimelineEndSeconds: slot.TimelineEndSeconds,
+                    DurationBeats: Math.Round(slot.DurationSeconds / Math.Max(0.1, capacity.BeatDurationSeconds), 2),
+                    IsOverflow: slot.IsOverflow);
+
+                TimelineSlot regenerated = await FillSingleSlotIterativelyAsync(
+                    bp,
+                    request,
+                    aiSettings,
+                    activeModelId,
+                    preset,
+                    effectiveSeed,
+                    rng,
+                    capacity,
+                    numberedAssets,
+                    contextSlots,
+                    excludedAssetPaths,
+                    llmState,
+                    isAdaptiveCadence: false,
+                    avoidPathOnRegen: slot.AssetFilePath,
+                    defects,
+                    warnings,
+                    progress,
+                    cancellationToken);
+
+                workingSlots.Add(regenerated);
+            }
+
+            var emptyPinned = new HashSet<int>();
+            ReelAssemblyRequest noOverflowRegenRequest = request with { AllowMustIncludeOverflow = false };
+            EnforceMustIncludeAssets(workingSlots, numberedAssets, emptyPinned, noOverflowRegenRequest, capacity, fps, preset.SlicePolicy, rng, warnings);
+            EnforceMinimumRepeatGap(workingSlots, numberedAssets, emptyPinned, noOverflowRegenRequest, preset.SlicePolicy, rng, warnings);
+            ReindexSequential(workingSlots);
+            return workingSlots;
         }
 
-        // One automatic JSON-repair retry for malformed output from local Text LLMs.
-        progress?.Report(new ReelOperationProgress(
-            65.0,
-            $"Local LLM returned malformed JSON ({firstError}); running 1 automatic repair retry...",
-            IsWarning: true));
-
-        string repairMessage = MasterSkillPrompts.BuildReelAssemblyJsonRepairMessage(
-            userMessage,
-            rawFirst,
-            firstError);
-
-        string rawRetry = await _aiClient.CompleteTextRawAsync(
-            aiSettings,
-            systemPrompt,
-            repairMessage,
-            cancellationToken,
-            modelIdOverride: activeModelId);
-
-        if (ReelPlanResponseParser.TryParse(rawRetry, out IReadOnlyList<RawAiSlotSuggestion> retryParsed, out string retryError))
-        {
-            return retryParsed;
-        }
-
-        throw new InvalidOperationException(
-            $"Local AI returned invalid reel timeline JSON after 1 retry (initial: {firstError}; retry: {retryError}).");
-    }
-
-    private static IReadOnlyList<TimelineSlot> BuildFullTimeline(
-        ReelAssemblyRequest request,
-        ReelCapacityAnalysis capacity,
-        IReadOnlyList<SlotBlueprint> fixedBlueprints,
-        IReadOnlyList<RawAiSlotSuggestion> suggestions,
-        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
-        Dictionary<string, LoadedWorkspaceAsset> assetById,
-        double fps,
-        List<string> warnings)
-    {
-        IReadOnlyList<SlotBlueprint> blueprints;
         if (request.CutCadence == CutCadenceMode.AiAdaptive)
         {
-            double[] requestedBeats = suggestions.Select(s => s.DurationBeats).ToArray();
-            var adaptive = BeatGridCalculator.BuildAdaptiveBlueprints(
-                requestedBeats,
-                request.TargetDurationSeconds,
-                capacity.EffectiveBpm,
-                fps,
-                allowOverflow: request.AllowMustIncludeOverflow).ToList();
-
-            // If AI stopped noticeably short of target duration, pad with additional musical slots up to target duration.
-            double lastEnd = adaptive.Count > 0 ? adaptive[^1].TimelineEndSeconds : 0.0;
-            while (lastEnd < request.TargetDurationSeconds - 0.5)
+            double currentStart = BeatGridCalculator.SnapToFrameBoundary(Math.Max(0.0, request.BeatOffsetSeconds), fps);
+            if (currentStart >= request.TargetDurationSeconds - 0.5)
             {
-                double remaining = request.TargetDurationSeconds - lastEnd;
-                double chunk = Math.Min(remaining, capacity.DefaultSlotDurationSeconds);
-                double end = BeatGridCalculator.SnapToFrameBoundary(lastEnd + chunk, fps);
-                if (end - lastEnd < 0.25)
+                currentStart = 0.0;
+            }
+
+            int slotNumber = 1;
+            while (currentStart < request.TargetDurationSeconds - 0.25 && slotNumber <= MaxAdaptiveSlotsSafetyCap)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                double remaining = request.TargetDurationSeconds - currentStart;
+                double defaultDuration = Math.Min(remaining, Math.Max(0.5, capacity.DefaultSlotDurationSeconds));
+                double defaultBeats = Math.Clamp(Math.Round(defaultDuration / Math.Max(0.1, capacity.BeatDurationSeconds)), 1.0, 16.0);
+
+                double pct = 20.0 + Math.Min(1.0, currentStart / Math.Max(1.0, request.TargetDurationSeconds)) * 65.0;
+                progress?.Report(new ReelOperationProgress(
+                    Math.Round(pct, 1),
+                    $"Assembling adaptive slot #{slotNumber} ({currentStart:0.##}s / {request.TargetDurationSeconds:0.##}s)..."));
+
+                var tentativeBp = new SlotBlueprint(
+                    SlotIndex: slotNumber,
+                    TimelineStartSeconds: currentStart,
+                    TimelineEndSeconds: BeatGridCalculator.SnapToFrameBoundary(currentStart + defaultDuration, fps),
+                    DurationBeats: defaultBeats,
+                    IsOverflow: false);
+
+                (TimelineSlot filledSlot, double chosenBeats) = await FillSingleSlotIterativelyWithBeatsAsync(
+                    tentativeBp,
+                    request,
+                    aiSettings,
+                    activeModelId,
+                    preset,
+                    effectiveSeed,
+                    rng,
+                    capacity,
+                    numberedAssets,
+                    workingSlots,
+                    excludedAssetPaths,
+                    llmState,
+                    isAdaptiveCadence: true,
+                    avoidPathOnRegen: null,
+                    defects,
+                    warnings,
+                    progress,
+                    cancellationToken);
+
+                double safeBeats = double.IsFinite(chosenBeats) && chosenBeats >= 1.0
+                    ? Math.Clamp(Math.Round(chosenBeats), 1.0, 16.0)
+                    : defaultBeats;
+                double desiredEnd = currentStart + (safeBeats * capacity.BeatDurationSeconds);
+                if (desiredEnd > request.TargetDurationSeconds)
+                {
+                    desiredEnd = request.TargetDurationSeconds;
+                }
+
+                double snappedEnd = BeatGridCalculator.SnapToFrameBoundary(desiredEnd, fps);
+                if (snappedEnd - currentStart < 0.25)
+                {
+                    snappedEnd = BeatGridCalculator.SnapToFrameBoundary(request.TargetDurationSeconds, fps);
+                }
+
+                if (snappedEnd - currentStart < 0.15)
                 {
                     break;
                 }
 
-                adaptive.Add(new SlotBlueprint(
-                    SlotIndex: adaptive.Count + 1,
-                    TimelineStartSeconds: lastEnd,
-                    TimelineEndSeconds: end,
-                    DurationBeats: Math.Round((end - lastEnd) / capacity.BeatDurationSeconds, 2),
-                    IsOverflow: false));
-                lastEnd = end;
-            }
+                // Re-clamp source range to the final snapped adaptive slot duration.
+                LoadedWorkspaceAsset? matchedAsset = numberedAssets.FirstOrDefault(
+                    a => string.Equals(a.Asset.FilePath, filledSlot.AssetFilePath, StringComparison.OrdinalIgnoreCase));
 
-            // If AI returned fewer slots than Must-include assets even though all fit inside TargetDurationSeconds,
-            // deterministically split the longest slot(s) on frame boundaries so no Must-include asset is dropped.
-            EnsureEnoughAdaptiveSlotsForMustInclude(adaptive, capacity.MustIncludeCount, capacity.BeatDurationSeconds, fps);
-            blueprints = adaptive;
+                if (matchedAsset is not null)
+                {
+                    var finalBp = new SlotBlueprint(slotNumber, currentStart, snappedEnd, safeBeats, IsOverflow: false);
+                    filledSlot = CreateValidatedSlot(
+                        finalBp,
+                        matchedAsset,
+                        filledSlot.SourceInSeconds,
+                        filledSlot.SourceOutSeconds,
+                        filledSlot.AiRationale,
+                        request.MuteOriginalClipAudio,
+                        workingSlots,
+                        preset.SlicePolicy,
+                        rng,
+                        warnings);
+                }
+                else
+                {
+                    filledSlot = filledSlot with { TimelineStartSeconds = currentStart, TimelineEndSeconds = snappedEnd };
+                }
+
+                workingSlots.Add(filledSlot);
+                currentStart = snappedEnd;
+                slotNumber++;
+            }
         }
         else
         {
-            blueprints = fixedBlueprints;
+            int extraOverflow = request.AllowMustIncludeOverflow ? capacity.EstimatedOverflowSlotCount : 0;
+            IReadOnlyList<SlotBlueprint> fixedBlueprints = BeatGridCalculator.BuildFixedCadenceBlueprints(
+                request.TargetDurationSeconds,
+                capacity.EffectiveBpm,
+                request.BeatOffsetSeconds,
+                request.CutCadence,
+                fps,
+                extraOverflowSlots: extraOverflow);
+
+            for (int i = 0; i < fixedBlueprints.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                SlotBlueprint bp = fixedBlueprints[i];
+
+                double pct = 20.0 + ((double)(i + 1) / Math.Max(1, fixedBlueprints.Count)) * 65.0;
+                progress?.Report(new ReelOperationProgress(
+                    Math.Round(pct, 1),
+                    $"Assembling slot #{bp.SlotIndex}/{fixedBlueprints.Count} ({bp.TimelineStartSeconds:0.##}s -> {bp.TimelineEndSeconds:0.##}s)..."));
+
+                TimelineSlot slot = await FillSingleSlotIterativelyAsync(
+                    bp,
+                    request,
+                    aiSettings,
+                    activeModelId,
+                    preset,
+                    effectiveSeed,
+                    rng,
+                    capacity,
+                    numberedAssets,
+                    workingSlots,
+                    excludedAssetPaths,
+                    llmState,
+                    isAdaptiveCadence: false,
+                    avoidPathOnRegen: null,
+                    defects,
+                    warnings,
+                    progress,
+                    cancellationToken);
+
+                workingSlots.Add(slot);
+            }
         }
 
-        var workingSlots = new List<TimelineSlot>(blueprints.Count);
-        var suggestionByIndex = BuildSuggestionLookup(suggestions);
-        int fallbackRoundRobin = 0;
+        progress?.Report(new ReelOperationProgress(90.0, "Enforcing Start/End placements, Must-include assets, and minimum repeat gaps..."));
 
-        for (int i = 0; i < blueprints.Count; i++)
-        {
-            SlotBlueprint bp = blueprints[i];
-            RawAiSlotSuggestion? suggestion = FindSuggestionForBlueprint(suggestionByIndex, suggestions, bp.SlotIndex, i);
-
-            LoadedWorkspaceAsset? chosen = null;
-            if (suggestion is not null && assetById.TryGetValue(suggestion.AssetId, out LoadedWorkspaceAsset? matched))
-            {
-                chosen = matched;
-            }
-
-            if (chosen is null)
-            {
-                chosen = numberedAssets[fallbackRoundRobin % numberedAssets.Count];
-                fallbackRoundRobin++;
-            }
-
-            TimelineSlot slot = CreateValidatedSlot(
-                bp,
-                chosen,
-                suggestion?.SourceInSeconds,
-                suggestion?.SourceOutSeconds,
-                suggestion?.Rationale ?? "Selected automatically to match the beat grid.",
-                request.MuteOriginalClipAudio,
-                workingSlots,
-                warnings);
-
-            workingSlots.Add(slot);
-        }
-
-        HashSet<int> pinnedIndices = EnforceStillImagePlacements(workingSlots, numberedAssets, request.MuteOriginalClipAudio, warnings);
-        EnforceMustIncludeAssets(workingSlots, numberedAssets, pinnedIndices, request, capacity, fps, warnings);
-        EnforceMinimumRepeatGap(workingSlots, numberedAssets, pinnedIndices, request, warnings);
+        HashSet<int> pinnedIndices = EnforceStillImagePlacements(workingSlots, numberedAssets, request.MuteOriginalClipAudio, preset.SlicePolicy, rng, warnings);
+        EnforceMustIncludeAssets(workingSlots, numberedAssets, pinnedIndices, request, capacity, fps, preset.SlicePolicy, rng, warnings);
+        EnforceMinimumRepeatGap(workingSlots, numberedAssets, pinnedIndices, request, preset.SlicePolicy, rng, warnings);
         ReindexSequential(workingSlots);
-
         return workingSlots;
     }
 
-    private static IReadOnlyList<TimelineSlot> MergeRegeneratedSlots(
+    private async Task<TimelineSlot> FillSingleSlotIterativelyAsync(
+        SlotBlueprint blueprint,
         ReelAssemblyRequest request,
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        ReelVarietyPreset preset,
+        int effectiveSeed,
+        Random rng,
         ReelCapacityAnalysis capacity,
-        IReadOnlyList<TimelineSlot> existingSlots,
-        IReadOnlyList<RawAiSlotSuggestion> suggestions,
-        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
-        Dictionary<string, LoadedWorkspaceAsset> assetById,
-        Dictionary<string, LoadedWorkspaceAsset> assetByPath,
-        double fps,
-        List<string> warnings)
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        HashSet<string> excludedAssetPaths,
+        LlmFaultTracker llmState,
+        bool isAdaptiveCadence,
+        string? avoidPathOnRegen,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress,
+        CancellationToken cancellationToken)
     {
-        var merged = new List<TimelineSlot>(existingSlots.Count);
-        var suggestionByIndex = BuildSuggestionLookup(suggestions);
-        IReadOnlyList<TimelineSlot> allLockedSlots = existingSlots.Where(s => s.IsLocked).ToArray();
+        (TimelineSlot slot, _) = await FillSingleSlotIterativelyWithBeatsAsync(
+            blueprint,
+            request,
+            aiSettings,
+            activeModelId,
+            preset,
+            effectiveSeed,
+            rng,
+            capacity,
+            allHealthyAssets,
+            contextSlots,
+            excludedAssetPaths,
+            llmState,
+            isAdaptiveCadence,
+            avoidPathOnRegen,
+            defects,
+            warnings,
+            progress,
+            cancellationToken);
 
-        int unlockedCounter = 0;
-        for (int i = 0; i < existingSlots.Count; i++)
+        return slot;
+    }
+
+    private async Task<(TimelineSlot Slot, double ChosenBeats)> FillSingleSlotIterativelyWithBeatsAsync(
+        SlotBlueprint blueprint,
+        ReelAssemblyRequest request,
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        ReelVarietyPreset preset,
+        int effectiveSeed,
+        Random rng,
+        ReelCapacityAnalysis capacity,
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        HashSet<string> excludedAssetPaths,
+        LlmFaultTracker llmState,
+        bool isAdaptiveCadence,
+        string? avoidPathOnRegen,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        string recentContext = BuildRecentTimelineContext(contextSlots);
+
+        if (request.SelectionMode == ReelSelectionMode.SingleClipIterative)
         {
-            TimelineSlot existing = existingSlots[i];
-            if (existing.IsLocked)
+            return await FillSlotSingleClipModeAsync(
+                blueprint,
+                request,
+                aiSettings,
+                activeModelId,
+                preset,
+                effectiveSeed,
+                rng,
+                capacity,
+                allHealthyAssets,
+                contextSlots,
+                excludedAssetPaths,
+                llmState,
+                isAdaptiveCadence,
+                avoidPathOnRegen,
+                recentContext,
+                defects,
+                warnings,
+                progress,
+                cancellationToken);
+        }
+
+        return await FillSlotMiniPoolModeAsync(
+            blueprint,
+            request,
+            aiSettings,
+            activeModelId,
+            preset,
+            effectiveSeed,
+            rng,
+            capacity,
+            allHealthyAssets,
+            contextSlots,
+            excludedAssetPaths,
+            llmState,
+            isAdaptiveCadence,
+            avoidPathOnRegen,
+            recentContext,
+            defects,
+            warnings,
+            progress,
+            cancellationToken);
+    }
+
+    private async Task<(TimelineSlot Slot, double ChosenBeats)> FillSlotSingleClipModeAsync(
+        SlotBlueprint blueprint,
+        ReelAssemblyRequest request,
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        ReelVarietyPreset preset,
+        int effectiveSeed,
+        Random rng,
+        ReelCapacityAnalysis capacity,
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        HashSet<string> excludedAssetPaths,
+        LlmFaultTracker llmState,
+        bool isAdaptiveCadence,
+        string? avoidPathOnRegen,
+        string recentContext,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var triedInSlot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        (LoadedWorkspaceAsset Asset, RawSingleSlotSuggestion Suggestion)? bestFallback = null;
+
+        for (int attempt = 1; attempt <= MaxSingleClipAttemptsPerSlot; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            List<LoadedWorkspaceAsset> eligible = BuildShuffledEligiblePool(
+                allHealthyAssets,
+                blueprint,
+                contextSlots,
+                request.MinRepeatGapSeconds,
+                excludedAssetPaths,
+                triedInSlot,
+                preset.AvoidPreviousRunClips ? request.PreviouslyUsedAssetPaths : null,
+                avoidPathOnRegen,
+                rng);
+
+            if (eligible.Count == 0)
             {
-                // HARD INVARIANT: locked slots are preserved verbatim without any AI mutation.
-                merged.Add(existing with { SlotIndex = i + 1 });
+                break;
+            }
+
+            LoadedWorkspaceAsset candidate = eligible[0];
+            triedInSlot.Add(candidate.Asset.FilePath);
+
+            string miniCatalog = ReelCatalogBuilder.BuildCompactCatalog([candidate], maxCharacters: 4500);
+            string userMessage = MasterSkillPrompts.BuildSingleClipSlotUserMessage(
+                request,
+                capacity.EffectiveBpm,
+                blueprint.SlotIndex,
+                blueprint.DurationSeconds,
+                blueprint.DurationBeats,
+                isAdaptiveCadence,
+                miniCatalog,
+                recentContext,
+                attempt);
+
+            (RawSingleSlotSuggestion? suggestion, string? failureReason) = await RequestSingleSlotWithRetryAsync(
+                aiSettings,
+                activeModelId,
+                preset.Temperature,
+                unchecked(effectiveSeed + (blueprint.SlotIndex * 97) + attempt),
+                userMessage,
+                allowedAssetIdsCsv: candidate.CatalogId,
+                defaultAssetId: candidate.CatalogId,
+                defaultBeats: blueprint.DurationBeats,
+                defaultSlotSeconds: blueprint.DurationSeconds,
+                includeMatchFlag: true,
+                cancellationToken);
+
+            if (suggestion is null)
+            {
+                await HandleSlotLlmFailureAsync(
+                    aiSettings,
+                    activeModelId,
+                    [candidate],
+                    blueprint.SlotIndex,
+                    failureReason ?? "Unknown local AI error.",
+                    excludedAssetPaths,
+                    llmState,
+                    defects,
+                    warnings,
+                    progress,
+                    cancellationToken);
                 continue;
             }
 
-            RawAiSlotSuggestion? suggestion = null;
-            if (suggestionByIndex.TryGetValue(existing.SlotIndex, out RawAiSlotSuggestion? bySlot))
+            llmState.ResetConsecutiveFailures();
+
+            if (suggestion.IsMatch || attempt == MaxSingleClipAttemptsPerSlot)
             {
-                suggestion = bySlot;
-            }
-            else if (unlockedCounter < suggestions.Count)
-            {
-                suggestion = suggestions[unlockedCounter];
+                TimelineSlot slot = CreateValidatedSlot(
+                    blueprint,
+                    candidate,
+                    suggestion.SourceInSeconds,
+                    suggestion.SourceOutSeconds,
+                    suggestion.Rationale,
+                    request.MuteOriginalClipAudio,
+                    contextSlots,
+                    preset.SlicePolicy,
+                    rng,
+                    warnings);
+                return (slot, suggestion.DurationBeats);
             }
 
-            unlockedCounter++;
+            bestFallback ??= (candidate, suggestion);
+        }
 
-            LoadedWorkspaceAsset chosen;
-            if (suggestion is not null && assetById.TryGetValue(suggestion.AssetId, out LoadedWorkspaceAsset? matched))
+        if (bestFallback is not null)
+        {
+            TimelineSlot fallbackSlot = CreateValidatedSlot(
+                blueprint,
+                bestFallback.Value.Asset,
+                bestFallback.Value.Suggestion.SourceInSeconds,
+                bestFallback.Value.Suggestion.SourceOutSeconds,
+                bestFallback.Value.Suggestion.Rationale,
+                request.MuteOriginalClipAudio,
+                contextSlots,
+                preset.SlicePolicy,
+                rng,
+                warnings);
+            return (fallbackSlot, bestFallback.Value.Suggestion.DurationBeats);
+        }
+
+        return CreateDeterministicFallbackSlot(
+            blueprint,
+            request,
+            preset.SlicePolicy,
+            rng,
+            allHealthyAssets,
+            contextSlots,
+            excludedAssetPaths,
+            defects,
+            warnings);
+    }
+
+    private async Task<(TimelineSlot Slot, double ChosenBeats)> FillSlotMiniPoolModeAsync(
+        SlotBlueprint blueprint,
+        ReelAssemblyRequest request,
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        ReelVarietyPreset preset,
+        int effectiveSeed,
+        Random rng,
+        ReelCapacityAnalysis capacity,
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        HashSet<string> excludedAssetPaths,
+        LlmFaultTracker llmState,
+        bool isAdaptiveCadence,
+        string? avoidPathOnRegen,
+        string recentContext,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var triedInSlot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int attempt = 1; attempt <= MaxMiniPoolRetriesPerSlot; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            List<LoadedWorkspaceAsset> eligible = BuildShuffledEligiblePool(
+                allHealthyAssets,
+                blueprint,
+                contextSlots,
+                request.MinRepeatGapSeconds,
+                excludedAssetPaths,
+                triedInSlot,
+                preset.AvoidPreviousRunClips ? request.PreviouslyUsedAssetPaths : null,
+                avoidPathOnRegen,
+                rng);
+
+            if (eligible.Count == 0)
             {
-                chosen = matched;
+                break;
             }
-            else if (assetByPath.TryGetValue(Path.GetFullPath(existing.AssetFilePath.Trim()), out LoadedWorkspaceAsset? sameAsset))
+
+            int takeCount = Math.Clamp(preset.MiniPoolSize, ReelVarietyPreset.MinPoolSize, ReelVarietyPreset.MaxPoolSize);
+            List<LoadedWorkspaceAsset> miniPool = eligible.Take(Math.Min(takeCount, eligible.Count)).ToList();
+            foreach (LoadedWorkspaceAsset item in miniPool)
             {
-                chosen = PickAlternativeAsset(numberedAssets, sameAsset.Asset.FilePath) ?? sameAsset;
+                triedInSlot.Add(item.Asset.FilePath);
+            }
+
+            string miniCatalog = ReelCatalogBuilder.BuildCompactCatalog(miniPool, maxCharacters: 9000);
+            string allowedIds = string.Join(", ", miniPool.Select(a => a.CatalogId));
+            string userMessage = MasterSkillPrompts.BuildMiniPoolSlotUserMessage(
+                request,
+                capacity.EffectiveBpm,
+                blueprint.SlotIndex,
+                blueprint.DurationSeconds,
+                blueprint.DurationBeats,
+                isAdaptiveCadence,
+                miniCatalog,
+                recentContext);
+
+            (RawSingleSlotSuggestion? suggestion, string? failureReason) = await RequestSingleSlotWithRetryAsync(
+                aiSettings,
+                activeModelId,
+                preset.Temperature,
+                unchecked(effectiveSeed + (blueprint.SlotIndex * 131) + attempt),
+                userMessage,
+                allowedAssetIdsCsv: allowedIds,
+                defaultAssetId: miniPool[0].CatalogId,
+                defaultBeats: blueprint.DurationBeats,
+                defaultSlotSeconds: blueprint.DurationSeconds,
+                includeMatchFlag: false,
+                cancellationToken);
+
+            if (suggestion is null)
+            {
+                await HandleSlotLlmFailureAsync(
+                    aiSettings,
+                    activeModelId,
+                    miniPool,
+                    blueprint.SlotIndex,
+                    failureReason ?? "Unknown local AI error.",
+                    excludedAssetPaths,
+                    llmState,
+                    defects,
+                    warnings,
+                    progress,
+                    cancellationToken);
+                continue;
+            }
+
+            llmState.ResetConsecutiveFailures();
+
+            LoadedWorkspaceAsset chosen = miniPool.FirstOrDefault(
+                a => string.Equals(a.CatalogId, suggestion.AssetId, StringComparison.OrdinalIgnoreCase))
+                ?? miniPool[rng.Next(miniPool.Count)];
+
+            TimelineSlot slot = CreateValidatedSlot(
+                blueprint,
+                chosen,
+                suggestion.SourceInSeconds,
+                suggestion.SourceOutSeconds,
+                suggestion.Rationale,
+                request.MuteOriginalClipAudio,
+                contextSlots,
+                preset.SlicePolicy,
+                rng,
+                warnings);
+
+            return (slot, suggestion.DurationBeats);
+        }
+
+        return CreateDeterministicFallbackSlot(
+            blueprint,
+            request,
+            preset.SlicePolicy,
+            rng,
+            allHealthyAssets,
+            contextSlots,
+            excludedAssetPaths,
+            defects,
+            warnings);
+    }
+
+    private async Task<(RawSingleSlotSuggestion? Suggestion, string? ErrorReason)> RequestSingleSlotWithRetryAsync(
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        double temperature,
+        int callSeed,
+        string userMessage,
+        string allowedAssetIdsCsv,
+        string defaultAssetId,
+        double defaultBeats,
+        double defaultSlotSeconds,
+        bool includeMatchFlag,
+        CancellationToken cancellationToken)
+    {
+        string systemPrompt = aiSettings.EffectiveReelAssemblyPrompt;
+
+        LocalAiTextCompletion firstCompletion;
+        try
+        {
+            firstCompletion = await _aiClient.CompleteTextWithMetadataAsync(
+                aiSettings,
+                systemPrompt,
+                userMessage,
+                temperature,
+                cancellationToken,
+                modelIdOverride: activeModelId,
+                seed: callSeed);
+        }
+        catch (LocalAiAuthenticationException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (null, $"Local AI request failed: {ex.Message}");
+        }
+
+        if (ReelPlanResponseParser.TryParseSingleSlot(
+                firstCompletion.Content,
+                defaultAssetId,
+                defaultBeats,
+                out RawSingleSlotSuggestion? firstParsed,
+                out string firstError) &&
+            firstParsed is not null)
+        {
+            return (firstParsed, null);
+        }
+
+        string truncationNote = firstCompletion.WasTruncatedByLength
+            ? " [LM Studio truncated output: finish_reason=length]"
+            : string.Empty;
+        string detailedFirstError = $"{firstError}{truncationNote}";
+
+        // 1 compact JSON-repair retry using lower temperature to maximize JSON validity.
+        string repairMessage = MasterSkillPrompts.BuildSingleSlotJsonRepairMessage(
+            allowedAssetIdsCsv,
+            defaultBeats,
+            defaultSlotSeconds,
+            detailedFirstError,
+            includeMatchFlag);
+
+        LocalAiTextCompletion retryCompletion;
+        try
+        {
+            retryCompletion = await _aiClient.CompleteTextWithMetadataAsync(
+                aiSettings,
+                systemPrompt,
+                repairMessage,
+                temperature: Math.Min(temperature, 0.2),
+                cancellationToken,
+                modelIdOverride: activeModelId,
+                seed: callSeed + 1);
+        }
+        catch (LocalAiAuthenticationException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (null, $"Initial: {detailedFirstError}; Retry request failed: {ex.Message}");
+        }
+
+        if (ReelPlanResponseParser.TryParseSingleSlot(
+                retryCompletion.Content,
+                defaultAssetId,
+                defaultBeats,
+                out RawSingleSlotSuggestion? retryParsed,
+                out string retryError) &&
+            retryParsed is not null)
+        {
+            return (retryParsed, null);
+        }
+
+        string retryTruncationNote = retryCompletion.WasTruncatedByLength
+            ? " [LM Studio truncated output: finish_reason=length]"
+            : string.Empty;
+
+        return (null, $"Initial: {detailedFirstError}; Retry: {retryError}{retryTruncationNote}");
+    }
+
+    private async Task HandleSlotLlmFailureAsync(
+        LocalAiUserSettings aiSettings,
+        string activeModelId,
+        IReadOnlyList<LoadedWorkspaceAsset> candidateAssets,
+        int slotIndex,
+        string failureReason,
+        HashSet<string> excludedAssetPaths,
+        LlmFaultTracker llmState,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings,
+        IProgress<ReelOperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        llmState.RecordFailure();
+
+        string candidateNames = string.Join(", ", candidateAssets.Select(a => a.DisplayName));
+        string candidatePaths = string.Join("; ", candidateAssets.Select(a => a.Asset.FilePath));
+        bool involvesMustInclude = candidateAssets.Any(a => a.Asset.IsMustInclude);
+
+        var defect = new AssemblyDefectRecord(
+            Stage: $"AI Slot #{slotIndex}",
+            AssetDisplayName: candidateNames,
+            AssetFilePath: candidatePaths,
+            IsMustInclude: involvesMustInclude,
+            IsLocked: false,
+            Reason: failureReason,
+            WasAutoSubstituted: true);
+
+        defects.Add(defect);
+        string line = defect.ToDiagnosticLine();
+        warnings.Add(line);
+        progress?.Report(new ReelOperationProgress(50.0, line, IsWarning: true, IsError: true));
+
+        // Exclude optional candidate(s) for this run so the next draw tests fresh scanned clips.
+        foreach (LoadedWorkspaceAsset asset in candidateAssets)
+        {
+            if (!asset.Asset.IsMustInclude)
+            {
+                excludedAssetPaths.Add(asset.Asset.FilePath);
+            }
+        }
+
+        // After repeated consecutive LLM failures, probe LM Studio health and abort if the server/model went down
+        // or if consecutive failures exceed the safety cap.
+        if (llmState.ConsecutiveFailures % ConsecutiveLlmFailureHealthCheckThreshold == 0)
+        {
+            progress?.Report(new ReelOperationProgress(
+                52.0,
+                $"Repeated LLM failures ({llmState.ConsecutiveFailures}x). Checking LM Studio server health...",
+                IsWarning: true));
+
+            LocalAiConnectionResult health = await _aiClient.TestConnectionAndListModelsAsync(aiSettings, cancellationToken);
+            bool modelStillAvailable = health.IsSuccess &&
+                                       health.Models.Any(m => string.Equals(m, activeModelId, StringComparison.OrdinalIgnoreCase));
+
+            if (!health.IsSuccess || !modelStillAvailable)
+            {
+                string statusNote = !health.IsSuccess
+                    ? $"LM Studio health check FAILED: {health.Message}"
+                    : $"LM Studio is reachable, but active model '{activeModelId}' is no longer available ({health.Message}).";
+
+                string report = BuildDiagnosticReport(defects, statusNote) ?? statusNote;
+                throw new ReelAssemblyFaultException(
+                    $"Assembly aborted after {llmState.ConsecutiveFailures} consecutive LLM errors: {statusNote}",
+                    report,
+                    defects,
+                    isLmStudioOffline: true);
+            }
+
+            if (llmState.ConsecutiveFailures >= MaxConsecutiveLlmFailuresBeforeAbort)
+            {
+                string capNote =
+                    $"LM Studio is reachable ({health.Message}), but model '{activeModelId}' returned invalid/truncated JSON " +
+                    $"{llmState.ConsecutiveFailures} consecutive times. Check Context Length / Max Predicted Tokens in LM Studio.";
+                string report = BuildDiagnosticReport(defects, capNote) ?? capNote;
+                throw new ReelAssemblyFaultException(
+                    $"Assembly aborted after {llmState.ConsecutiveFailures} consecutive LLM errors.",
+                    report,
+                    defects,
+                    isLmStudioOffline: false);
+            }
+
+            warnings.Add($"LM Studio health check passed ({health.Message}), continuing with alternative scanned clips.");
+        }
+    }
+
+    private static (TimelineSlot Slot, double ChosenBeats) CreateDeterministicFallbackSlot(
+        SlotBlueprint blueprint,
+        ReelAssemblyRequest request,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng,
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        HashSet<string> excludedAssetPaths,
+        List<AssemblyDefectRecord> defects,
+        List<string> warnings)
+    {
+        List<LoadedWorkspaceAsset> fallbackPool = allHealthyAssets
+            .Where(a => !excludedAssetPaths.Contains(a.Asset.FilePath))
+            .ToList();
+
+        if (fallbackPool.Count == 0)
+        {
+            string report = BuildDiagnosticReport(defects, lmStudioStatusNote: null)
+                            ?? "No healthy scanned assets remain available for fallback selection.";
+            throw new ReelAssemblyFaultException(
+                $"Assembly aborted at slot #{blueprint.SlotIndex}: no healthy scanned workspace clips remain.",
+                report,
+                defects);
+        }
+
+        ShuffleInPlace(fallbackPool, rng);
+
+        LoadedWorkspaceAsset chosen = fallbackPool.FirstOrDefault(
+            a => !WouldViolateRepeatGap(contextSlots, blueprint.TimelineStartSeconds, blueprint.TimelineEndSeconds, a.Asset.FilePath, request.MinRepeatGapSeconds))
+            ?? fallbackPool[0];
+
+        TimelineSlot slot = CreateValidatedSlot(
+            blueprint,
+            chosen,
+            requestedSourceIn: null,
+            requestedSourceOut: null,
+            $"Auto-selected healthy scanned clip '{chosen.DisplayName}' after retrying alternative candidates.",
+            request.MuteOriginalClipAudio,
+            contextSlots,
+            slicePolicy,
+            rng,
+            warnings);
+
+        return (slot, blueprint.DurationBeats);
+    }
+
+    private static List<LoadedWorkspaceAsset> BuildShuffledEligiblePool(
+        IReadOnlyList<LoadedWorkspaceAsset> allHealthyAssets,
+        SlotBlueprint blueprint,
+        IReadOnlyList<TimelineSlot> contextSlots,
+        double minRepeatGapSeconds,
+        HashSet<string> excludedAssetPaths,
+        HashSet<string> triedInSlot,
+        IReadOnlySet<string>? previouslyUsedAssetPaths,
+        string? avoidPathOnRegen,
+        Random rng)
+    {
+        // Primary pool: healthy, not excluded, not already tried in this slot, and compliant with Min Repeat Gap.
+        var freshGapCompliant = new List<LoadedWorkspaceAsset>();
+        var previouslyUsedGapCompliant = new List<LoadedWorkspaceAsset>();
+        var gapRelaxed = new List<LoadedWorkspaceAsset>();
+
+        foreach (LoadedWorkspaceAsset asset in allHealthyAssets)
+        {
+            string path = asset.Asset.FilePath;
+            if (excludedAssetPaths.Contains(path) || triedInSlot.Contains(path))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(avoidPathOnRegen) &&
+                string.Equals(path, avoidPathOnRegen, StringComparison.OrdinalIgnoreCase) &&
+                allHealthyAssets.Count > 1)
+            {
+                continue;
+            }
+
+            bool violatesGap = WouldViolateRepeatGap(
+                contextSlots,
+                blueprint.TimelineStartSeconds,
+                blueprint.TimelineEndSeconds,
+                path,
+                minRepeatGapSeconds);
+
+            if (!violatesGap)
+            {
+                bool usedPreviously = previouslyUsedAssetPaths is not null && previouslyUsedAssetPaths.Contains(path);
+                if (usedPreviously)
+                {
+                    previouslyUsedGapCompliant.Add(asset);
+                }
+                else
+                {
+                    freshGapCompliant.Add(asset);
+                }
             }
             else
             {
-                chosen = numberedAssets[i % numberedAssets.Count];
+                gapRelaxed.Add(asset);
             }
-
-            var bp = new SlotBlueprint(
-                SlotIndex: i + 1,
-                TimelineStartSeconds: existing.TimelineStartSeconds,
-                TimelineEndSeconds: existing.TimelineEndSeconds,
-                DurationBeats: 0,
-                IsOverflow: existing.IsOverflow);
-
-            // Include both already-merged slots AND later locked slots so source-slice selection avoids
-            // duplicating the exact source range of a downstream locked slot.
-            var contextSlots = new List<TimelineSlot>(merged.Count + allLockedSlots.Count);
-            contextSlots.AddRange(merged);
-            foreach (TimelineSlot locked in allLockedSlots)
-            {
-                if (locked.SlotIndex > existing.SlotIndex)
-                {
-                    contextSlots.Add(locked);
-                }
-            }
-
-            TimelineSlot updatedSlot = CreateValidatedSlot(
-                bp,
-                chosen,
-                suggestion?.SourceInSeconds,
-                suggestion?.SourceOutSeconds,
-                suggestion?.Rationale ?? "Regenerated shot for unlocked timeline slot.",
-                request.MuteOriginalClipAudio,
-                contextSlots,
-                warnings);
-
-            merged.Add(updatedSlot);
         }
 
-        // Enforce Must-include and repeat gap strictly on unlocked slots without ever touching locked slots.
-        var emptyPinned = new HashSet<int>();
-        ReelAssemblyRequest noOverflowRegenRequest = request with { AllowMustIncludeOverflow = false };
-        EnforceMustIncludeAssets(merged, numberedAssets, emptyPinned, noOverflowRegenRequest, capacity, fps, warnings);
-        EnforceMinimumRepeatGap(merged, numberedAssets, emptyPinned, noOverflowRegenRequest, warnings);
-        ReindexSequential(merged);
-        return merged;
+        ShuffleInPlace(freshGapCompliant, rng);
+        ShuffleInPlace(previouslyUsedGapCompliant, rng);
+        ShuffleInPlace(gapRelaxed, rng);
+
+        var ordered = new List<LoadedWorkspaceAsset>(freshGapCompliant.Count + previouslyUsedGapCompliant.Count + gapRelaxed.Count);
+        ordered.AddRange(freshGapCompliant);
+        ordered.AddRange(previouslyUsedGapCompliant);
+
+        // Only fall back to gap-relaxed assets if no gap-compliant assets remain.
+        if (ordered.Count == 0)
+        {
+            ordered.AddRange(gapRelaxed);
+        }
+
+        return ordered;
     }
 
-    private static void EnsureEnoughAdaptiveSlotsForMustInclude(
-        List<SlotBlueprint> adaptive,
-        int mustIncludeCount,
-        double beatDuration,
-        double fps)
+    private static bool WouldViolateRepeatGap(
+        IReadOnlyList<TimelineSlot> contextSlots,
+        double candidateStart,
+        double candidateEnd,
+        string candidateAssetPath,
+        double minRepeatGapSeconds)
     {
-        if (mustIncludeCount <= 0 || adaptive.Count >= mustIncludeCount)
+        if (minRepeatGapSeconds <= 0.0 || contextSlots.Count == 0)
         {
-            return;
+            return false;
         }
 
-        const double minSplitHalfSeconds = 0.5;
-        while (adaptive.Count < mustIncludeCount)
+        foreach (TimelineSlot other in contextSlots)
         {
-            int longestIdx = -1;
-            double longestDur = 0.0;
-            for (int i = 0; i < adaptive.Count; i++)
+            if (!string.Equals(other.AssetFilePath, candidateAssetPath, StringComparison.OrdinalIgnoreCase))
             {
-                if (!adaptive[i].IsOverflow && adaptive[i].DurationSeconds > longestDur)
-                {
-                    longestDur = adaptive[i].DurationSeconds;
-                    longestIdx = i;
-                }
+                continue;
             }
 
-            if (longestIdx < 0 || longestDur < minSplitHalfSeconds * 2.0)
+            // Back-to-back or overlapping timeline proximity.
+            double separation = other.TimelineEndSeconds <= candidateStart
+                ? candidateStart - other.TimelineEndSeconds
+                : (candidateEnd <= other.TimelineStartSeconds
+                    ? other.TimelineStartSeconds - candidateEnd
+                    : 0.0);
+
+            if (separation < minRepeatGapSeconds - 0.05)
             {
-                break;
+                return true;
             }
-
-            SlotBlueprint target = adaptive[longestIdx];
-            double rawMid = target.TimelineStartSeconds + (target.DurationSeconds * 0.5);
-            double mid = BeatGridCalculator.SnapToFrameBoundary(rawMid, fps);
-            if (mid - target.TimelineStartSeconds < 0.25 || target.TimelineEndSeconds - mid < 0.25)
-            {
-                break;
-            }
-
-            var firstHalf = new SlotBlueprint(
-                target.SlotIndex,
-                target.TimelineStartSeconds,
-                mid,
-                Math.Round((mid - target.TimelineStartSeconds) / Math.Max(0.1, beatDuration), 2),
-                target.IsOverflow);
-
-            var secondHalf = new SlotBlueprint(
-                target.SlotIndex + 1,
-                mid,
-                target.TimelineEndSeconds,
-                Math.Round((target.TimelineEndSeconds - mid) / Math.Max(0.1, beatDuration), 2),
-                target.IsOverflow);
-
-            adaptive[longestIdx] = firstHalf;
-            adaptive.Insert(longestIdx + 1, secondHalf);
         }
 
-        for (int i = 0; i < adaptive.Count; i++)
+        return false;
+    }
+
+    private static void ShuffleInPlace<T>(List<T> items, Random rng)
+    {
+        for (int i = items.Count - 1; i > 0; i--)
         {
-            adaptive[i] = adaptive[i] with { SlotIndex = i + 1 };
+            int j = rng.Next(i + 1);
+            (items[i], items[j]) = (items[j], items[i]);
         }
+    }
+
+    private static string BuildRecentTimelineContext(IReadOnlyList<TimelineSlot> contextSlots)
+    {
+        if (contextSlots.Count == 0)
+        {
+            return "Opening shot of the reel.";
+        }
+
+        var recent = contextSlots.TakeLast(3)
+            .Select(s => $"#{s.SlotIndex} {s.AssetDisplayName} ({s.SourceInSeconds:0.#}s-{s.SourceOutSeconds:0.#}s)");
+        return "Previous shots: " + string.Join(" -> ", recent);
     }
 
     private static TimelineSlot CreateValidatedSlot(
@@ -488,6 +1340,8 @@ public sealed class ReelAssemblyOrchestrator
         string rationale,
         bool muteOriginalClipAudio,
         IReadOnlyList<TimelineSlot> existingContextSlots,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng,
         List<string> warnings)
     {
         double slotDuration = Math.Max(0.15, blueprint.DurationSeconds);
@@ -523,7 +1377,9 @@ public sealed class ReelAssemblyOrchestrator
             effectiveSliceDuration,
             requestedSourceIn,
             requestedSourceOut,
-            existingContextSlots);
+            existingContextSlots,
+            slicePolicy,
+            rng);
 
         return new TimelineSlot(
             SlotIndex: blueprint.SlotIndex,
@@ -545,7 +1401,9 @@ public sealed class ReelAssemblyOrchestrator
         double desiredDuration,
         double? requestedIn,
         double? requestedOut,
-        IReadOnlyList<TimelineSlot> existingSlots)
+        IReadOnlyList<TimelineSlot> existingSlots,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng)
     {
         double clipDuration = Math.Max(0.15, asset.DurationSeconds);
         double duration = Math.Clamp(desiredDuration, 0.1, clipDuration);
@@ -561,13 +1419,9 @@ public sealed class ReelAssemblyOrchestrator
         {
             chosenIn = Math.Clamp(requestedIn!.Value, 0.0, maxStart);
         }
-        else if (asset.Sidecar is { Frames.Count: > 0 })
+        else
         {
-            // Center around the sharpest analyzed frame when the LLM provided an out-of-range timestamp.
-            FrameAnalysisEntry sharpest = asset.Sidecar.Frames
-                .OrderByDescending(f => f.SharpnessScore)
-                .First();
-            chosenIn = Math.Clamp(sharpest.TimestampSeconds - (duration * 0.5), 0.0, maxStart);
+            chosenIn = PickVariedStartFromPolicy(asset, duration, maxStart, slicePolicy, rng);
         }
 
         // If this same video clip was already used elsewhere, try shifting to a non-overlapping segment if space permits.
@@ -590,6 +1444,11 @@ public sealed class ReelAssemblyOrchestrator
             for (double t = 0.0; t <= maxStart; t += Math.Max(0.5, duration * 0.5))
             {
                 candidates.Add(t);
+            }
+
+            if (slicePolicy != SourceSliceSelectionPolicy.SharpestOnly)
+            {
+                ShuffleInPlace(candidates, rng);
             }
 
             foreach (double candidateStart in candidates)
@@ -618,6 +1477,56 @@ public sealed class ReelAssemblyOrchestrator
         return (finalIn, finalOut);
     }
 
+    private static double PickVariedStartFromPolicy(
+        LoadedWorkspaceAsset asset,
+        double duration,
+        double maxStart,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng)
+    {
+        if (maxStart <= 0.05)
+        {
+            return 0.0;
+        }
+
+        if (slicePolicy == SourceSliceSelectionPolicy.FullRandom)
+        {
+            return rng.NextDouble() * maxStart;
+        }
+
+        IReadOnlyList<FrameAnalysisEntry>? frames = asset.Sidecar?.Frames;
+        if (frames is null || frames.Count == 0)
+        {
+            return slicePolicy == SourceSliceSelectionPolicy.SharpestOnly ? 0.0 : rng.NextDouble() * maxStart;
+        }
+
+        if (slicePolicy == SourceSliceSelectionPolicy.SharpestOnly)
+        {
+            FrameAnalysisEntry sharpest = frames.OrderByDescending(f => f.SharpnessScore).First();
+            return Math.Clamp(sharpest.TimestampSeconds - (duration * 0.5), 0.0, maxStart);
+        }
+
+        if (slicePolicy == SourceSliceSelectionPolicy.TopThreeSharp)
+        {
+            List<FrameAnalysisEntry> topThree = frames
+                .OrderByDescending(f => f.SharpnessScore)
+                .Take(3)
+                .ToList();
+            FrameAnalysisEntry pick = topThree[rng.Next(topThree.Count)];
+            return Math.Clamp(pick.TimestampSeconds - (duration * 0.5), 0.0, maxStart);
+        }
+
+        // WidePool: choose randomly among frames with sharpness >= 3 (or all frames if none qualify).
+        List<FrameAnalysisEntry> usable = frames.Where(f => f.SharpnessScore >= 3).ToList();
+        if (usable.Count == 0)
+        {
+            usable = frames.ToList();
+        }
+
+        FrameAnalysisEntry widePick = usable[rng.Next(usable.Count)];
+        return Math.Clamp(widePick.TimestampSeconds - (duration * 0.5), 0.0, maxStart);
+    }
+
     private static bool OverlapsAny(double start, double end, List<(double Start, double End)> existing)
     {
         foreach ((double s, double e) in existing)
@@ -635,6 +1544,8 @@ public sealed class ReelAssemblyOrchestrator
         List<TimelineSlot> slots,
         IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
         bool muteOriginalClipAudio,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng,
         List<string> warnings)
     {
         var pinnedIndices = new HashSet<int>();
@@ -643,7 +1554,6 @@ public sealed class ReelAssemblyOrchestrator
             return pinnedIndices;
         }
 
-        // Advance consecutive Start slots so multiple Start stills do not overwrite each other.
         int nextStartSearch = 0;
         foreach (LoadedWorkspaceAsset still in numberedAssets.Where(
                      a => a.Asset.Kind == WorkspaceAssetKind.StillImage &&
@@ -676,6 +1586,8 @@ public sealed class ReelAssemblyOrchestrator
                     $"Placed '{still.DisplayName}' at reel start per still-image placement rule.",
                     muteOriginalClipAudio,
                     Array.Empty<TimelineSlot>(),
+                    slicePolicy,
+                    rng,
                     warnings);
             }
 
@@ -683,7 +1595,6 @@ public sealed class ReelAssemblyOrchestrator
             nextStartSearch = targetIdx + 1;
         }
 
-        // Advance consecutive End slots backward from the last non-overflow slot.
         int lastNonOverflow = slots.FindLastIndex(s => !s.IsOverflow);
         int nextEndSearch = lastNonOverflow >= 0 ? lastNonOverflow : slots.Count - 1;
         foreach (LoadedWorkspaceAsset still in numberedAssets.Where(
@@ -717,6 +1628,8 @@ public sealed class ReelAssemblyOrchestrator
                     $"Placed '{still.DisplayName}' at reel end per still-image placement rule.",
                     muteOriginalClipAudio,
                     Array.Empty<TimelineSlot>(),
+                    slicePolicy,
+                    rng,
                     warnings);
             }
 
@@ -734,6 +1647,8 @@ public sealed class ReelAssemblyOrchestrator
         ReelAssemblyRequest request,
         ReelCapacityAnalysis capacity,
         double fps,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng,
         List<string> warnings)
     {
         var mustIncludePaths = new HashSet<string>(
@@ -762,6 +1677,8 @@ public sealed class ReelAssemblyOrchestrator
                     $"Inserted required Must-include asset '{required.DisplayName}'.",
                     request.MuteOriginalClipAudio,
                     slots,
+                    slicePolicy,
+                    rng,
                     warnings);
                 continue;
             }
@@ -789,6 +1706,8 @@ public sealed class ReelAssemblyOrchestrator
                     $"Appended [Overflow] slot for Must-include asset '{required.DisplayName}' (remove manually if unneeded).",
                     request.MuteOriginalClipAudio,
                     slots,
+                    slicePolicy,
+                    rng,
                     warnings));
             }
             else
@@ -803,7 +1722,6 @@ public sealed class ReelAssemblyOrchestrator
         HashSet<string> mustIncludePaths,
         HashSet<int> pinnedPlacementIndices)
     {
-        // Prefer replacing an unlocked, non-placement-pinned slot holding an optional (non-Must-include) asset.
         for (int i = slots.Count - 1; i >= 0; i--)
         {
             if (slots[i].IsLocked || pinnedPlacementIndices.Contains(i))
@@ -817,7 +1735,6 @@ public sealed class ReelAssemblyOrchestrator
             }
         }
 
-        // Next prefer replacing a duplicate occurrence of an already-included Must-include asset (respecting placement pins).
         for (int i = slots.Count - 1; i >= 0; i--)
         {
             if (slots[i].IsLocked || pinnedPlacementIndices.Contains(i))
@@ -841,6 +1758,8 @@ public sealed class ReelAssemblyOrchestrator
         IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
         HashSet<int> pinnedPlacementIndices,
         ReelAssemblyRequest request,
+        SourceSliceSelectionPolicy slicePolicy,
+        Random rng,
         List<string> warnings)
     {
         double minGap = request.MinRepeatGapSeconds;
@@ -861,8 +1780,6 @@ public sealed class ReelAssemblyOrchestrator
                 continue;
             }
 
-            // Evaluate conflicts against earlier slots (j < i) AND immutable later slots (locked or placement-pinned)
-            // so later unlocked duplicates get replaced while earlier/Start shots stay intact.
             if (!ViolatesRepeatGapWithAnchorSlots(slots, i, current.AssetFilePath, minGap, pinnedPlacementIndices))
             {
                 continue;
@@ -880,7 +1797,8 @@ public sealed class ReelAssemblyOrchestrator
                 i,
                 current.DurationSeconds,
                 minGap,
-                numberedAssets);
+                numberedAssets,
+                rng);
 
             if (substitute is not null)
             {
@@ -899,6 +1817,8 @@ public sealed class ReelAssemblyOrchestrator
                     $"Substituted '{substitute.DisplayName}' to respect {minGap:0.##}s minimum clip repeat gap.",
                     request.MuteOriginalClipAudio,
                     slots.Where((_, idx) => idx != i).ToList(),
+                    slicePolicy,
+                    rng,
                     warnings);
             }
             else
@@ -909,7 +1829,11 @@ public sealed class ReelAssemblyOrchestrator
         }
     }
 
-    internal static bool ViolatesRepeatGap(
+    /// <summary>
+    /// Returns true when placing <paramref name="candidateAssetPath"/> at <paramref name="candidateIndex"/>
+    /// violates the configured <paramref name="minRepeatGapSeconds"/> against any other slot in the timeline.
+    /// </summary>
+    public static bool ViolatesRepeatGap(
         IReadOnlyList<TimelineSlot> slots,
         int candidateIndex,
         string candidateAssetPath,
@@ -980,7 +1904,6 @@ public sealed class ReelAssemblyOrchestrator
             return false;
         }
 
-        // Never back-to-back when MinRepeatGapSeconds > 0.
         if (Math.Abs(otherIndex - candidateIndex) == 1)
         {
             return true;
@@ -998,10 +1921,22 @@ public sealed class ReelAssemblyOrchestrator
         int slotIndex,
         double slotDuration,
         double minGap,
-        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets)
+        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
+        Random rng)
     {
-        return numberedAssets
+        List<LoadedWorkspaceAsset> compliant = numberedAssets
             .Where(a => !ViolatesRepeatGap(slots, slotIndex, a.Asset.FilePath, minGap))
+            .ToList();
+
+        if (compliant.Count == 0)
+        {
+            return null;
+        }
+
+        // Shuffle before grouping by lowest usage count so tie-breaking stays genuinely varied.
+        ShuffleInPlace(compliant, rng);
+
+        return compliant
             .OrderBy(a => slots.Count(s => string.Equals(s.AssetFilePath, a.Asset.FilePath, StringComparison.OrdinalIgnoreCase)))
             .ThenByDescending(a => a.Asset.Kind == WorkspaceAssetKind.Video && a.DurationSeconds >= slotDuration)
             .ThenByDescending(a => a.Asset.Kind == WorkspaceAssetKind.Video)
@@ -1024,127 +1959,25 @@ public sealed class ReelAssemblyOrchestrator
         return unique;
     }
 
-    private static LoadedWorkspaceAsset? PickAlternativeAsset(
-        IReadOnlyList<LoadedWorkspaceAsset> numberedAssets,
-        string avoidFilePath) =>
-        numberedAssets.FirstOrDefault(a =>
-            !string.Equals(a.Asset.FilePath, avoidFilePath, StringComparison.OrdinalIgnoreCase));
-
-    private static Dictionary<int, RawAiSlotSuggestion> BuildSuggestionLookup(IReadOnlyList<RawAiSlotSuggestion> suggestions)
+    private static string? BuildDiagnosticReport(
+        IReadOnlyList<AssemblyDefectRecord> defects,
+        string? lmStudioStatusNote)
     {
-        var map = new Dictionary<int, RawAiSlotSuggestion>();
-        foreach (RawAiSlotSuggestion item in suggestions)
+        if (defects.Count == 0 && string.IsNullOrWhiteSpace(lmStudioStatusNote))
         {
-            map.TryAdd(item.SlotIndex, item);
+            return null;
         }
 
-        return map;
-    }
-
-    private static RawAiSlotSuggestion? FindSuggestionForBlueprint(
-        Dictionary<int, RawAiSlotSuggestion> map,
-        IReadOnlyList<RawAiSlotSuggestion> list,
-        int slotIndex,
-        int zeroBasedPos)
-    {
-        if (map.TryGetValue(slotIndex, out RawAiSlotSuggestion? byIndex))
-        {
-            return byIndex;
-        }
-
-        return zeroBasedPos < list.Count ? list[zeroBasedPos] : null;
-    }
-
-    private static string BuildFixedSlotSummary(IReadOnlyList<SlotBlueprint> blueprints, double effectiveBpm)
-    {
         var sb = new StringBuilder();
-        sb.AppendLine(string.Format(
-            CultureInfo.InvariantCulture,
-            "Generate EXACTLY {0} slot(s) matching this fixed beat grid ({1:0.##} BPM):",
-            blueprints.Count,
-            effectiveBpm));
-
-        foreach (SlotBlueprint bp in blueprints)
+        sb.AppendLine("=== Rollkomat Module 2 Diagnostic Report ===");
+        if (!string.IsNullOrWhiteSpace(lmStudioStatusNote))
         {
-            string tag = bp.IsOverflow ? " [OVERFLOW]" : string.Empty;
-            sb.AppendLine(string.Format(
-                CultureInfo.InvariantCulture,
-                "- slot_index={0}: timeline {1:0.###}s -> {2:0.###}s (duration={3:0.###}s, ~{4:0.##} beats){5}",
-                bp.SlotIndex,
-                bp.TimelineStartSeconds,
-                bp.TimelineEndSeconds,
-                bp.DurationSeconds,
-                bp.DurationBeats,
-                tag));
+            sb.AppendLine(lmStudioStatusNote);
         }
 
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string BuildAdaptiveSlotSummary(ReelAssemblyRequest request, ReelCapacityAnalysis capacity)
-    {
-        double avgShot = Math.Max(1.0, capacity.DefaultSlotDurationSeconds);
-        int roughCount = Math.Max(capacity.MustIncludeCount, Math.Max(1, (int)Math.Round(request.TargetDurationSeconds / avgShot)));
-        string mustNote = capacity.MustIncludeCount > 0
-            ? $" Include at least {capacity.MustIncludeCount} slot(s) so EVERY MUST_INCLUDE asset appears."
-            : string.Empty;
-        string overflowNote = request.AllowMustIncludeOverflow
-            ? " If there are more MUST_INCLUDE assets than fit in target duration, include every MUST_INCLUDE asset by appending overflow slots."
-            : string.Empty;
-
-        return string.Format(
-            CultureInfo.InvariantCulture,
-            "AI Adaptive Mode: assemble a musical sequence covering approximately {0:0.##}s total (~{1} shots, typically 3-4s each unless the prompt asks for faster/slower pacing). For each slot set \"duration_beats\" to an integer musical multiple between 1 and 16 beats (1 beat = {2:0.###}s) that fits within the chosen clip's duration.{3}{4}",
-            request.TargetDurationSeconds,
-            roughCount,
-            capacity.BeatDurationSeconds,
-            mustNote,
-            overflowNote);
-    }
-
-    private static string BuildRegenerationSlotSummary(IReadOnlyList<TimelineSlot> existingSlots, double beatDuration)
-    {
-        var sb = new StringBuilder();
-        var unlocked = existingSlots.Where(s => !s.IsLocked).ToList();
-        sb.AppendLine($"SELECTIVE REGENERATION: Fill ONLY these {unlocked.Count} unlocked slot_index entries (do NOT modify locked slots):");
-
-        foreach (TimelineSlot slot in unlocked)
+        for (int i = 0; i < defects.Count; i++)
         {
-            sb.AppendLine(string.Format(
-                CultureInfo.InvariantCulture,
-                "- slot_index={0}: timeline {1:0.###}s -> {2:0.###}s (duration={3:0.###}s, ~{4:0.##} beats)",
-                slot.SlotIndex,
-                slot.TimelineStartSeconds,
-                slot.TimelineEndSeconds,
-                slot.DurationSeconds,
-                slot.DurationSeconds / Math.Max(0.1, beatDuration)));
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string BuildLockedSlotsContext(
-        IReadOnlyList<TimelineSlot> existingSlots,
-        Dictionary<string, LoadedWorkspaceAsset> assetByPath)
-    {
-        var sb = new StringBuilder();
-        foreach (TimelineSlot slot in existingSlots.Where(s => s.IsLocked))
-        {
-            string normalizedKey = Path.GetFullPath(slot.AssetFilePath.Trim());
-            string id = assetByPath.TryGetValue(normalizedKey, out LoadedWorkspaceAsset? found)
-                ? found.CatalogId
-                : slot.AssetDisplayName;
-
-            sb.AppendLine(string.Format(
-                CultureInfo.InvariantCulture,
-                "- LOCKED slot_index={0}: {1:0.###}s -> {2:0.###}s | asset_id={3} ({4}) | source {5:0.###}s..{6:0.###}s",
-                slot.SlotIndex,
-                slot.TimelineStartSeconds,
-                slot.TimelineEndSeconds,
-                id,
-                slot.AssetDisplayName,
-                slot.SourceInSeconds,
-                slot.SourceOutSeconds));
+            sb.AppendLine($"{i + 1}. {defects[i].ToDiagnosticLine()}");
         }
 
         return sb.ToString().TrimEnd();
@@ -1163,4 +1996,13 @@ public sealed class ReelAssemblyOrchestrator
 
     private static string CleanRationale(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? "Selected by local AI assembly planner." : raw.Trim();
+
+    private sealed class LlmFaultTracker
+    {
+        public int ConsecutiveFailures { get; private set; }
+
+        public void RecordFailure() => ConsecutiveFailures++;
+
+        public void ResetConsecutiveFailures() => ConsecutiveFailures = 0;
+    }
 }

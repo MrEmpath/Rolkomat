@@ -16,6 +16,17 @@ public sealed record RawAiSlotSuggestion(
     string Rationale);
 
 /// <summary>
+/// Untrusted single-slot suggestion returned during iterative slot-by-slot reel assembly.
+/// </summary>
+public sealed record RawSingleSlotSuggestion(
+    bool IsMatch,
+    string AssetId,
+    double DurationBeats,
+    double SourceInSeconds,
+    double SourceOutSeconds,
+    string Rationale);
+
+/// <summary>
 /// Strictly parses untrusted JSON responses emitted by the local Module 2 reel-assembly LLM.
 /// Strips &lt;think&gt; reasoning blocks and markdown code fences safely before parsing.
 /// </summary>
@@ -119,6 +130,105 @@ public static class ReelPlanResponseParser
             errorReason = $"Malformed timeline JSON: {ex.Message}";
             return false;
         }
+    }
+
+    /// <summary>
+    /// Attempts to parse a single-slot JSON response from iterative Module 2 assembly.
+    /// Accepts either a flat JSON object or a wrapper object containing a 1+ element "slots" array.
+    /// </summary>
+    public static bool TryParseSingleSlot(
+        string? rawContent,
+        string? defaultAssetId,
+        double defaultBeats,
+        out RawSingleSlotSuggestion? suggestion,
+        out string errorReason)
+    {
+        suggestion = null;
+
+        if (!AiResponseParser.TryExtractJsonObject(rawContent, out string jsonObject, out errorReason))
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(jsonObject);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                errorReason = "Single-slot JSON root must be an object.";
+                return false;
+            }
+
+            JsonElement item = root;
+            if (root.TryGetProperty("slots", out JsonElement slotsArray) &&
+                slotsArray.ValueKind == JsonValueKind.Array &&
+                slotsArray.GetArrayLength() > 0 &&
+                slotsArray[0].ValueKind == JsonValueKind.Object)
+            {
+                item = slotsArray[0];
+            }
+
+            bool isMatch = ReadBool(item, "match", defaultValue: true);
+            string? assetId = ReadString(item, "asset_id") ?? ReadString(item, "id") ?? defaultAssetId;
+            if (string.IsNullOrWhiteSpace(assetId))
+            {
+                errorReason = "Single-slot JSON is missing required 'asset_id'.";
+                return false;
+            }
+
+            double durationBeats = ReadDouble(item, "duration_beats", defaultValue: defaultBeats);
+            double sourceIn = ReadDouble(item, "source_in_seconds", defaultValue: 0.0);
+            double sourceOut = ReadDouble(item, "source_out_seconds", defaultValue: 0.0);
+            string rationale = ReadString(item, "rationale") ?? "Selected by local AI iterative planner.";
+
+            if (rationale.Length > MaxRationaleLength)
+            {
+                rationale = rationale[..MaxRationaleLength].TrimEnd() + "...";
+            }
+
+            suggestion = new RawSingleSlotSuggestion(
+                IsMatch: isMatch,
+                AssetId: assetId.Trim(),
+                DurationBeats: durationBeats,
+                SourceInSeconds: sourceIn,
+                SourceOutSeconds: sourceOut,
+                Rationale: rationale);
+
+            errorReason = string.Empty;
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            errorReason = $"Malformed single-slot JSON: {ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool ReadBool(JsonElement obj, string propertyName, bool defaultValue)
+    {
+        if (!obj.TryGetProperty(propertyName, out JsonElement prop))
+        {
+            return defaultValue;
+        }
+
+        if (prop.ValueKind == JsonValueKind.True)
+        {
+            return true;
+        }
+
+        if (prop.ValueKind == JsonValueKind.False)
+        {
+            return false;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            bool.TryParse(prop.GetString()?.Trim(), out bool parsed))
+        {
+            return parsed;
+        }
+
+        return defaultValue;
     }
 
     private static string? ReadString(JsonElement obj, string propertyName)

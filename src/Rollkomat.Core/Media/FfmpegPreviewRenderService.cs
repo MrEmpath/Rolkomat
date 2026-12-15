@@ -31,7 +31,9 @@ public sealed class FfmpegPreviewRenderService : IPreviewRenderService
         IProgress<ReelOperationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        ValidationResult validation = _validator.ValidatePreviewRequest(request, requireExistingPaths: true);
+        // Validate syntax, ranges, enums, and path safety first; per-slot disk existence is checked inside the loop
+        // so missing/corrupted files throw PreviewSlotRenderException with exact file diagnostics.
+        ValidationResult validation = _validator.ValidatePreviewRequest(request, requireExistingPaths: false);
         if (!validation.IsValid)
         {
             throw new ArgumentException(string.Join(" ", validation.Errors), nameof(request));
@@ -67,13 +69,44 @@ public sealed class FfmpegPreviewRenderService : IPreviewRenderService
                     pct,
                     $"Rendering preview slot {i + 1}/{request.TimelineSlots.Count}: {slot.AssetDisplayName} ({slotDuration:0.##}s)..."));
 
-                await RenderSlotSegmentAsync(
-                    slot,
-                    slotDuration,
-                    baseVideoFilter,
-                    muteOriginalClipAudio: request.MuteOriginalClipAudio,
-                    segmentPath,
-                    cancellationToken);
+                if (!File.Exists(slot.AssetFilePath))
+                {
+                    throw new PreviewSlotRenderException(
+                        slot.SlotIndex,
+                        slot.AssetDisplayName,
+                        slot.AssetFilePath,
+                        slot.IsLocked,
+                        "Source file does not exist on disk.");
+                }
+
+                try
+                {
+                    await RenderSlotSegmentAsync(
+                        slot,
+                        slotDuration,
+                        baseVideoFilter,
+                        muteOriginalClipAudio: request.MuteOriginalClipAudio,
+                        segmentPath,
+                        cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (PreviewSlotRenderException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new PreviewSlotRenderException(
+                        slot.SlotIndex,
+                        slot.AssetDisplayName,
+                        slot.AssetFilePath,
+                        slot.IsLocked,
+                        ex.Message,
+                        ex);
+                }
 
                 segmentFileNames.Add(segmentName);
             }

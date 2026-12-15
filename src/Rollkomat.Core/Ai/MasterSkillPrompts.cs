@@ -255,4 +255,111 @@ public static class MasterSkillPrompts
             truncatedPrevious,
             originalUserMessage);
     }
+
+    /// <summary>
+    /// Builds a compact single-clip evaluation prompt for Single-Clip Iterative mode.
+    /// Keeps prompt and response tiny so consumer local LLMs never hit token truncation.
+    /// </summary>
+    public static string BuildSingleClipSlotUserMessage(
+        ReelAssemblyRequest request,
+        double effectiveBpm,
+        int slotIndex,
+        double slotDurationSeconds,
+        double requestedBeats,
+        bool isAdaptiveCadence,
+        string singleAssetCatalog,
+        string recentTimelineContext,
+        int attemptNumber)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "Slot #{0} | Target slot length: {1:0.##}s ({2:0.##} beats at {3:0.##} BPM) | Attempt #{4}",
+            slotIndex,
+            slotDurationSeconds,
+            requestedBeats,
+            effectiveBpm,
+            attemptNumber));
+        sb.AppendLine($"Editorial prompt: {request.AssemblyPrompt.Trim()}");
+
+        if (!string.IsNullOrWhiteSpace(recentTimelineContext))
+        {
+            sb.AppendLine($"Recent timeline context: {recentTimelineContext}");
+        }
+
+        sb.AppendLine("Randomly drawn candidate asset:");
+        sb.AppendLine(singleAssetCatalog);
+        sb.AppendLine();
+        sb.AppendLine(isAdaptiveCadence
+            ? "Evaluate whether this candidate fits the editorial prompt and pick a musical duration_beats (2, 4, 8, or 16) plus the best [source_in_seconds, source_out_seconds] inside its duration."
+            : "Evaluate whether this candidate fits the editorial prompt and pick the best [source_in_seconds, source_out_seconds] inside its duration.");
+        sb.AppendLine("Return ONLY a single compact JSON object (no markdown, no commentary):");
+        sb.AppendLine("""{ "match": true, "asset_id": "C01", "duration_beats": 4, "source_in_seconds": 0.0, "source_out_seconds": 2.0, "rationale": "Concise English reason." }""");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Builds a compact mini-pool selection prompt for Mini-Pool Iterative mode.
+    /// </summary>
+    public static string BuildMiniPoolSlotUserMessage(
+        ReelAssemblyRequest request,
+        double effectiveBpm,
+        int slotIndex,
+        double slotDurationSeconds,
+        double requestedBeats,
+        bool isAdaptiveCadence,
+        string miniPoolCatalog,
+        string recentTimelineContext)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "Slot #{0} | Target slot length: {1:0.##}s ({2:0.##} beats at {3:0.##} BPM)",
+            slotIndex,
+            slotDurationSeconds,
+            requestedBeats,
+            effectiveBpm));
+        sb.AppendLine($"Editorial prompt: {request.AssemblyPrompt.Trim()}");
+
+        if (!string.IsNullOrWhiteSpace(recentTimelineContext))
+        {
+            sb.AppendLine($"Recent timeline context: {recentTimelineContext}");
+        }
+
+        sb.AppendLine("Randomly drawn candidate mini-pool (choose the single best asset_id for this slot):");
+        sb.AppendLine(miniPoolCatalog);
+        sb.AppendLine();
+        sb.AppendLine(isAdaptiveCadence
+            ? "Pick the best asset_id from the mini-pool, a musical duration_beats (2, 4, 8, or 16), and the best [source_in_seconds, source_out_seconds] inside that clip."
+            : "Pick the best asset_id from the mini-pool and the best [source_in_seconds, source_out_seconds] inside that clip.");
+        sb.AppendLine("Return ONLY a single compact JSON object (no markdown, no commentary):");
+        sb.AppendLine("""{ "asset_id": "C01", "duration_beats": 4, "source_in_seconds": 0.0, "source_out_seconds": 2.0, "rationale": "Concise English reason." }""");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Builds a minimal 1-shot JSON repair prompt for a single-slot iterative query.
+    /// </summary>
+    public static string BuildSingleSlotJsonRepairMessage(
+        string allowedAssetIdsCsv,
+        double defaultBeats,
+        double defaultSlotSeconds,
+        string validationError,
+        bool includeMatchFlag)
+    {
+        string matchExample = includeMatchFlag ? "\"match\": true, " : string.Empty;
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            """
+            Your previous response was invalid JSON ({0}).
+            Allowed asset_id values: {1}
+            Return ONLY one compact valid JSON object with NO markdown and NO extra text:
+            {{ {2}"asset_id": "C01", "duration_beats": {3:0.##}, "source_in_seconds": 0.0, "source_out_seconds": {4:0.##}, "rationale": "Short English reason." }}
+            """,
+            validationError,
+            allowedAssetIdsCsv,
+            matchExample,
+            defaultBeats,
+            Math.Max(0.5, defaultSlotSeconds));
+    }
 }

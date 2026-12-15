@@ -145,17 +145,27 @@ Add files using buttons or **Windows Explorer Drag & Drop** (duplicate paths are
    - Fixed beat intervals: **`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats** (e.g., at 120 BPM, 1 beat = 0.5 s, so `4 beats` cuts every 2 seconds).
    - **`AI Mode`:** Lets the Text LLM vary shot lengths musically (shorter cuts for energetic moments, longer holds for calmer scenes).
 
-### Step 4: Generation, Overflow Policy, Shot Locking & Preview
+### Step 4: Iterative Variety, Generation, Fault Recovery, Shot Locking & Preview
 
-1. Enter your **Editorial / Assembly Prompt** (e.g., *"Open with the title card, build with calm scenic shots, then accelerate into high-energy action clips"*) and click **`Generate Reel`**.
-2. **`Must-include` Overflow Warning:** If you checked more `Required` assets than fit inside your target duration, Rollkomat offers:
+1. **Choose Clip Selection Mode, Variety Level & Seed:**
+   - **Clip Selection Mode (Slot-by-Slot):**
+     - **Mini-Pool Iterative:** For each slot, draws a small random mini-pool of healthy scanned workspace clips and asks the local LLM to pick the best shot and slice in one short JSON response (fast and immune to large-JSON truncation).
+     - **Single-Clip Iterative:** Draws 1 random scanned clip per query, asks the LLM whether it matches the prompt (`match: true/false`), and re-draws on mismatch until a matching shot is placed.
+   - **Variety Level:** Choose one of 4 user-editable presets configured in **`LM Studio Settings` -> Module 2 Variety Presets** (`Temperature` `0.0–1.5`, mini-pool size `2–8`, slice policy, and previous-run clip avoidance). The active parameters are displayed live right below the selector.
+   - **Seed:** Leave blank to generate a fresh random seed on every run (maximizing variety on the same prompt), or enter a positive integer to reproduce a combination.
+2. Enter your **Editorial / Assembly Prompt** (e.g., *"Open with the title card, build with calm scenic shots, then accelerate into high-energy action clips"*) and click **`Generate Reel`**.
+3. **Defective File Handling & LM Studio Health Check:**
+   - If an **optional (unlocked, non-`Must-include`)** file is missing, zero-byte, has a broken sidecar, or fails FFmpeg preview rendering, Rollkomat logs its exact filename, full path, and reason, and **automatically draws another healthy scanned clip from Workspace** without interrupting you.
+   - If a **`Must-include`** or **`Locked`** file is defective, Rollkomat **immediately aborts** assembly or preview rendering and displays a full **copyable diagnostic report** (`Copy Status / Error` button or selectable status text box) so you can inspect and repair the file.
+   - If the local LLM returns truncated (`finish_reason=length`) or invalid JSON for a slot, Rollkomat runs 1 compact retry, logs the error, and draws another clip; after repeated consecutive LLM failures, it automatically checks LM Studio health and aborts cleanly with diagnostics if LM Studio is unreachable or the model is no longer loaded.
+4. **`Must-include` Overflow Warning:** If you checked more `Required` assets than fit inside your target duration, Rollkomat offers:
    - **Cancel** — uncheck some items or increase `Target Duration`.
    - **Generate with Overflow** — appends extra slots beyond target duration badged **`[Overflow]`** so you can review and remove unwanted ones with **`Remove Slot`**.
-3. **Iterative Refinement (`Lock / Unlock` & `Regenerate Unlocked`):**
+5. **Iterative Refinement (`Lock / Unlock` & `Regenerate Unlocked`):**
    - Mark any great slots as **Locked**.
-   - Click **`Regenerate Unlocked`**. Rollkomat passes the locked slots as immutable context to the AI and **deterministically merges** new suggestions only into unlocked positions in C# — keeping locked shots and beat alignment intact.
-4. **Fast 540p Preview:** Renders a lightweight temporary `.mp4` preview (`ultrafast`, `%TEMP%\Rollkomat\preview-<guid>`) honoring your orientation, scaling, muted clip audio, and `.mp3` segment. Clicking any slot row immediately seeks the embedded player to that cut.
-5. **Save / Load Project (`.rkmproj`):** Saves your full workspace, locked shots, BPM settings, and prompts into a standalone `.rkmproj` file outside your source media folders.
+   - Click **`Regenerate Unlocked`**. Rollkomat keeps locked slots immutable and iteratively regenerates only unlocked positions while respecting `Must-include`, `Start`/`End` still placements, and `Min Repeat Gap`.
+6. **Fast 540p Preview:** Renders a lightweight temporary `.mp4` preview (`ultrafast`, `%TEMP%\Rollkomat\preview-<guid>`) honoring your orientation, scaling, muted clip audio, and `.mp3` segment. Clicking any slot row immediately seeks the embedded player to that cut.
+7. **Save / Load Project (`.rkmproj`):** Saves your full workspace, locked shots, BPM settings, and prompts into a standalone `.rkmproj` file outside your source media folders.
 
 ---
 

@@ -23,6 +23,38 @@ public sealed record PreviewRenderResult(
     double TotalDurationSeconds);
 
 /// <summary>
+/// Exception thrown when FFmpeg fails to render a specific timeline slot (for example, a missing or corrupted media file).
+/// Carries the exact slot index, filename, full path, lock flag, and FFmpeg diagnostic detail so the caller can either
+/// abort (for Must-include/Locked slots) or auto-substitute an optional slot with another healthy scanned workspace clip.
+/// </summary>
+public sealed class PreviewSlotRenderException : InvalidOperationException
+{
+    public PreviewSlotRenderException(
+        int slotIndex,
+        string assetDisplayName,
+        string assetFilePath,
+        bool isLocked,
+        string ffmpegError,
+        Exception? innerException = null)
+        : base(
+            $"Preview render failed on slot #{slotIndex} ('{assetDisplayName}', path: '{assetFilePath}'): {ffmpegError}",
+            innerException)
+    {
+        SlotIndex = slotIndex;
+        AssetDisplayName = assetDisplayName;
+        AssetFilePath = assetFilePath;
+        IsLocked = isLocked;
+        FfmpegError = ffmpegError;
+    }
+
+    public int SlotIndex { get; }
+    public string AssetDisplayName { get; }
+    public string AssetFilePath { get; }
+    public bool IsLocked { get; }
+    public string FfmpegError { get; }
+}
+
+/// <summary>
 /// Renders lightweight, read-only temporary reel previews via FFmpeg for playback inside Rollkomat.
 /// Implementations MUST NEVER modify source video, image, or audio files.
 /// </summary>

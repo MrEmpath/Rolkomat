@@ -49,6 +49,18 @@ public sealed record ClipSummaryRawResult(
     IReadOnlyList<string> Tags);
 
 /// <summary>
+/// Raw text completion returned by the local LLM along with OpenAI-compatible finish_reason metadata
+/// so callers can detect token/context truncation (finish_reason == "length").
+/// </summary>
+public sealed record LocalAiTextCompletion(
+    string Content,
+    string? FinishReason)
+{
+    public bool WasTruncatedByLength =>
+        string.Equals(FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
 /// Contract for interacting with LM Studio or any OpenAI-compatible local AI server.
 /// </summary>
 public interface ILocalAiClient
@@ -91,4 +103,17 @@ public interface ILocalAiClient
         string userMessage,
         CancellationToken cancellationToken,
         string? modelIdOverride = null);
+
+    /// <summary>
+    /// Sends a text-only prompt with explicit sampling temperature and optional seed,
+    /// returning both assistant text and finish_reason metadata for truncation detection.
+    /// </summary>
+    Task<LocalAiTextCompletion> CompleteTextWithMetadataAsync(
+        LocalAiUserSettings settings,
+        string systemPrompt,
+        string userMessage,
+        double temperature,
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null,
+        int? seed = null);
 }
