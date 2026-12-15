@@ -136,12 +136,15 @@ Możesz dodawać pliki przyciskami lub **przeciągając je bezpośrednio z Ekspl
 - **Zdjęcia statyczne (`.jpg`, `.jpeg`, `.png`, `.bmp`)** — idealne na planszę tytułową, logo lub planszę końcową. Dla każdego zdjęcia możesz ustawić domyślny czas wyświetlania oraz pozycję: `Auto`, `Start` (początek rolki) lub `End` (koniec rolki).
 - **Checkbox `Required` (`Must-include`):** Zaznacz przy klipach lub zdjęciach, które **muszą** znaleźć się w wygenerowanej rolce.
 
-### Krok 3: Muzyka `.mp3`, BPM i rytm cięć (Cut Cadence)
+### Krok 3: Muzyka `.mp3`, podgląd amplitudy, odsłuch, BPM i rytm cięć (Cut Cadence)
 
-1. Wczytaj opcjonalny plik muzyczny **`.mp3`**. Program sprawdzi jego czas trwania za pomocą `ffprobe`.
-2. **Audio Start Offset (s):** Jeśli piosenka ma długi, cichy wstęp, wpisz np. `15`, aby rolka zaczynała się od 15. sekundy utworu.
-3. **Detect BPM:** Analizuje utwór w 100% lokalnie (FFmpeg + algorytm wykrywania uderzeń w C#) i wylicza tempo w uderzeniach na minutę (**BPM**). Możesz też ręcznie wpisać BPM (zakres `30–300`).
-4. **Beat Offset (s):** Pozwala przesunąć siatkę cięć o ułamek sekundy (np. `0.25`), jeśli pierwsze mocne uderzenie perkusji nie wypada dokładnie w punkcie `0.000 s`.
+1. **Automatyczna lokalna analiza (`Browse .mp3...` lub Drag & Drop):** Wczytaj opcjonalny plik muzyczny **`.mp3`** przyciskiem **`Browse .mp3...`** albo metodą **Drag & Drop** bezpośrednio na panel Music Track. Rollkomat automatycznie uruchomi pojedynczy, ściśle read-only przebieg FFmpeg + C#, wyliczając czas trwania, **podgląd amplitudowy (waveform)** całego utworu (słupki peak + RMS) oraz **BPM** i **`Beat Offset (s)`**.
+2. **Interaktywny wykres amplitudy i niezależny odtwarzacz:**
+   - Wykres pokazuje falę amplitudy całego utworu, dynamiczną **oś czasu (`mm:ss`)** z podglądem czasu pod kursorem, **podświetlone aktywne okno rolki** (`[Audio Start .. Audio Start + Target Duration]` wraz z ostrzeżeniem, jeśli rolka sięga poza koniec utworu), zielony znacznik **`START`** oraz bursztynowy kursor odtwarzania (**playhead**).
+   - **Kliknięcie lub przeciągnięcie** na wykresie przewija wyłącznie odsłuch (playhead), nie zmieniając przypadkowo `Audio Start (s)`.
+   - Używaj przycisków **`Play / Pause`**, **`Stop`**, **`Jump to Start`** oraz **`Set Start Here`** (zapisuje bieżącą pozycję kursora do `Audio Start (s)`). Start odsłuchu muzyki automatycznie pauzuje dolny podgląd wideo (`PreviewPlayer`) i odwrotnie.
+3. **Automatyczne dopasowanie rytmu po zmianie `Audio Start (s)`:** Po ustawieniu nowego `Audio Start (s)` przyciskiem **`Set Start Here`** lub po edycji pola Rollkomat automatycznie przelicza **BPM i `Beat Offset (s)`** dla nowego fragmentu, dzięki czemu cięcia wideo idealnie siadają na beat. Jeśli wpisałeś własne BPM ręcznie (`30–300`), Rollkomat zachowuje Twoje ręczne BPM i przelicza automatycznie wyłącznie **`Beat Offset (s)`**. Przycisk **`Detect BPM`** wymusza pełną ponowną analizę.
+4. **Wczytywanie projektu `.rkmproj`:** Po wczytaniu zapisanego projektu z przypisanym plikiem `.mp3` aplikacja automatycznie odbudowuje w tle sam wykres amplitudy bez nadpisywania zapisanych `Audio Start`, `BPM` i `Beat Offset`.
 5. **Cut Cadence (gęstość cięć):** Określa, co ile uderzeń muzyki następuje zmiana ujęcia:
    - Wartości stałe: **`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats** (np. przy 120 BPM jedno uderzenie trwa 0,5 s, więc `4 beats` to cięcie co 2 sekundy).
    - **`AI Mode`:** Model AI sam dobiera dynamiczne długości ujęć w oparciu o rytm (np. krótsze ujęcia w dynamicznych momentach, dłuższe w spokojniejszych).

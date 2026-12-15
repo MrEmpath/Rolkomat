@@ -77,6 +77,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly AsyncRelayCommand _browseAudioCommand;
     private readonly RelayCommand _clearAudioCommand;
     private readonly AsyncRelayCommand _detectBpmCommand;
+    private readonly AsyncRelayCommand _setAudioStartFromPlayheadCommand;
+    private readonly RelayCommand _jumpToAudioStartCommand;
     private readonly AsyncRelayCommand _generateReelCommand;
     private readonly AsyncRelayCommand _regenerateUnlockedCommand;
     private readonly AsyncRelayCommand _renderPreviewCommand;
@@ -96,6 +98,13 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private string? _lastDiagnosticReport;
     private double? _probedAudioDurationSeconds;
     private double? _detectedBpmValue;
+    private AudioWaveformData? _audioWaveform;
+    private double _audioPlayheadSeconds;
+    private bool _isAudioPlaying;
+    private bool _isManualBpmOverride;
+    private bool _isProgrammaticBpmUpdate;
+    private double? _lastAnalyzedAudioStartSeconds;
+    private const int WaveformBucketCount = 320;
     private bool _isBusy;
     private bool _disposed;
 
@@ -218,6 +227,13 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             DetectBpmAsync,
             () => CanRunWhenIdle() && !string.IsNullOrWhiteSpace(AudioTrackPath),
             HandleCommandError);
+        _setAudioStartFromPlayheadCommand = new AsyncRelayCommand(
+            SetAudioStartFromPlayheadAsync,
+            () => CanRunWhenIdle() && HasAudioTrack,
+            HandleCommandError);
+        _jumpToAudioStartCommand = new RelayCommand(
+            JumpToAudioStart,
+            () => HasAudioTrack);
 
         _generateReelCommand = new AsyncRelayCommand(
             () => RunAssemblyAsync(regenerateUnlockedOnly: false),
@@ -265,6 +281,21 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     /// Raised when the user clicks a timeline slot row to seek the preview player to that slot's start time.
     /// </summary>
     public event EventHandler<double>? SeekPreviewRequested;
+
+    /// <summary>
+    /// Raised immediately before clearing or replacing the loaded Music Track so the standalone audio player releases its handle.
+    /// </summary>
+    public event EventHandler? AudioTrackMediaCleared;
+
+    /// <summary>
+    /// Raised once a validated .mp3 Music Track is ready for standalone audition playback.
+    /// </summary>
+    public event EventHandler<string>? AudioTrackMediaReady;
+
+    /// <summary>
+    /// Raised when the ViewModel requests seeking the standalone Music Track player (for example, Jump to Start).
+    /// </summary>
+    public event EventHandler<double>? SeekAudioTrackRequested;
 
     public ObservableCollection<WorkspaceAssetItemViewModel> WorkspaceAssets { get; } = [];
     public ObservableCollection<TimelineSlotItemViewModel> TimelineSlots { get; } = [];
@@ -352,7 +383,14 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public string TargetDurationText
     {
         get => _targetDurationText;
-        set => SetProperty(ref _targetDurationText, value);
+        set
+        {
+            if (SetProperty(ref _targetDurationText, value))
+            {
+                OnPropertyChanged(nameof(TargetDurationSecondsValue));
+                OnPropertyChanged(nameof(AudioInfoSummary));
+            }
+        }
     }
 
     public string MinRepeatGapText
@@ -385,11 +423,27 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _audioTrackPath, value))
             {
+                AudioTrackMediaCleared?.Invoke(this, EventArgs.Empty);
                 _probedAudioDurationSeconds = null;
                 _detectedBpmValue = null;
+                _audioWaveform = null;
+                _audioPlayheadSeconds = 0.0;
+                _isAudioPlaying = false;
+                _isManualBpmOverride = false;
+                _lastAnalyzedAudioStartSeconds = null;
+                OnPropertyChanged(nameof(AudioWaveform));
+                OnPropertyChanged(nameof(HasAudioTrack));
+                OnPropertyChanged(nameof(AudioDurationSeconds));
+                OnPropertyChanged(nameof(AudioStartSecondsValue));
+                OnPropertyChanged(nameof(AudioPlayheadSeconds));
+                OnPropertyChanged(nameof(IsAudioPlaying));
+                OnPropertyChanged(nameof(AudioPlayPauseLabel));
+                OnPropertyChanged(nameof(AudioPlaybackTimeText));
                 OnPropertyChanged(nameof(AudioInfoSummary));
                 _clearAudioCommand.RaiseCanExecuteChanged();
                 _detectBpmCommand.RaiseCanExecuteChanged();
+                _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+                _jumpToAudioStartCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -397,14 +451,104 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public string AudioStartOffsetText
     {
         get => _audioStartOffsetText;
-        set => SetProperty(ref _audioStartOffsetText, value);
+        set
+        {
+            if (SetProperty(ref _audioStartOffsetText, value))
+            {
+                OnPropertyChanged(nameof(AudioStartSecondsValue));
+                OnPropertyChanged(nameof(AudioInfoSummary));
+            }
+        }
     }
 
     public string ManualBpmText
     {
         get => _manualBpmText;
-        set => SetProperty(ref _manualBpmText, value);
+        set
+        {
+            if (SetProperty(ref _manualBpmText, value))
+            {
+                if (!_isProgrammaticBpmUpdate)
+                {
+                    _isManualBpmOverride = !string.IsNullOrWhiteSpace(value);
+                }
+
+                OnPropertyChanged(nameof(AudioInfoSummary));
+            }
+        }
     }
+
+    public AudioWaveformData? AudioWaveform
+    {
+        get => _audioWaveform;
+        private set
+        {
+            if (SetProperty(ref _audioWaveform, value))
+            {
+                OnPropertyChanged(nameof(HasAudioTrack));
+                OnPropertyChanged(nameof(AudioDurationSeconds));
+                OnPropertyChanged(nameof(AudioStartSecondsValue));
+                OnPropertyChanged(nameof(AudioPlaybackTimeText));
+                OnPropertyChanged(nameof(AudioInfoSummary));
+                _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+                _jumpToAudioStartCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasAudioTrack => !string.IsNullOrWhiteSpace(AudioTrackPath) && _probedAudioDurationSeconds is > 0.0;
+
+    public double AudioDurationSeconds => _probedAudioDurationSeconds ?? 0.0;
+
+    public double AudioStartSecondsValue
+    {
+        get
+        {
+            if (!TryParseDecimalInput(AudioStartOffsetText, out double parsed) || parsed < 0.0)
+            {
+                return 0.0;
+            }
+
+            return _probedAudioDurationSeconds is > 0.0
+                ? Math.Clamp(parsed, 0.0, _probedAudioDurationSeconds.Value)
+                : parsed;
+        }
+    }
+
+    public double TargetDurationSecondsValue =>
+        TryParseDecimalInput(TargetDurationText, out double parsed) && parsed > 0.0 ? parsed : 35.0;
+
+    public double AudioPlayheadSeconds
+    {
+        get => _audioPlayheadSeconds;
+        private set
+        {
+            double clamped = _probedAudioDurationSeconds is > 0.0
+                ? Math.Clamp(value, 0.0, _probedAudioDurationSeconds.Value)
+                : Math.Max(0.0, value);
+            if (SetProperty(ref _audioPlayheadSeconds, clamped))
+            {
+                OnPropertyChanged(nameof(AudioPlaybackTimeText));
+            }
+        }
+    }
+
+    public bool IsAudioPlaying
+    {
+        get => _isAudioPlaying;
+        private set
+        {
+            if (SetProperty(ref _isAudioPlaying, value))
+            {
+                OnPropertyChanged(nameof(AudioPlayPauseLabel));
+            }
+        }
+    }
+
+    public string AudioPlayPauseLabel => IsAudioPlaying ? "Pause" : "Play";
+
+    public string AudioPlaybackTimeText =>
+        $"{TimelineSlotItemViewModel.FormatShortTime(AudioPlayheadSeconds)} / {TimelineSlotItemViewModel.FormatShortTime(AudioDurationSeconds)}";
 
     public string BeatOffsetText
     {
@@ -474,13 +618,35 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ActiveVarietyParametersSummary));
     }
 
-    public string AudioInfoSummary =>
-        string.IsNullOrWhiteSpace(AudioTrackPath)
-            ? "No .mp3 track loaded (reel will use target duration & manual/default BPM)."
-            : (_probedAudioDurationSeconds.HasValue
-                ? $"Track duration: {TimelineSlotItemViewModel.FormatShortTime(_probedAudioDurationSeconds.Value)} ({_probedAudioDurationSeconds.Value:0.##}s)" +
-                  (_detectedBpmValue.HasValue ? $"  |  Detected BPM: {_detectedBpmValue.Value:0.#}" : "  |  BPM not detected yet")
-                : "Audio track selected (click 'Detect BPM' to analyze locally).");
+    public string AudioInfoSummary
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(AudioTrackPath))
+            {
+                return "No .mp3 track loaded (reel will use target duration & manual/default BPM).";
+            }
+
+            if (!_probedAudioDurationSeconds.HasValue)
+            {
+                return "Audio track selected (click 'Detect BPM' to analyze locally).";
+            }
+
+            double duration = _probedAudioDurationSeconds.Value;
+            string bpmPart = _isManualBpmOverride && TryParseDecimalInput(ManualBpmText, out double manualBpm)
+                ? $"  |  Manual BPM: {manualBpm:0.#}"
+                : (_detectedBpmValue.HasValue ? $"  |  Detected BPM: {_detectedBpmValue.Value:0.#}" : "  |  BPM not detected yet");
+
+            string warningPart = string.Empty;
+            double remaining = duration - AudioStartSecondsValue;
+            if (AudioStartSecondsValue + TargetDurationSecondsValue > duration + 0.05)
+            {
+                warningPart = $"  |  Warning: only {Math.Max(0.0, remaining):0.#}s left before track end (Target: {TargetDurationSecondsValue:0.#}s).";
+            }
+
+            return $"Duration: {TimelineSlotItemViewModel.FormatShortTime(duration)} ({duration:0.##}s){bpmPart}{warningPart}";
+        }
+    }
 
     public string AssemblyPrompt
     {
@@ -574,6 +740,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public ICommand BrowseAudioCommand => _browseAudioCommand;
     public ICommand ClearAudioCommand => _clearAudioCommand;
     public ICommand DetectBpmCommand => _detectBpmCommand;
+    public ICommand SetAudioStartFromPlayheadCommand => _setAudioStartFromPlayheadCommand;
+    public ICommand JumpToAudioStartCommand => _jumpToAudioStartCommand;
     public ICommand GenerateReelCommand => _generateReelCommand;
     public ICommand RegenerateUnlockedCommand => _regenerateUnlockedCommand;
     public ICommand RenderPreviewCommand => _renderPreviewCommand;
@@ -598,6 +766,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _browseAudioCommand.RaiseCanExecuteChanged();
         _clearAudioCommand.RaiseCanExecuteChanged();
         _detectBpmCommand.RaiseCanExecuteChanged();
+        _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+        _jumpToAudioStartCommand.RaiseCanExecuteChanged();
         _generateReelCommand.RaiseCanExecuteChanged();
         _regenerateUnlockedCommand.RaiseCanExecuteChanged();
         _renderPreviewCommand.RaiseCanExecuteChanged();
@@ -818,6 +988,100 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         StatusText = "Workspace cleared (all source files on disk remain untouched).";
     }
 
+    /// <summary>
+    /// Updates the displayed waveform playhead from the standalone WPF MediaPlayer clock.
+    /// </summary>
+    public void SetAudioPlayheadFromPlayer(double seconds)
+    {
+        if (!double.IsFinite(seconds))
+        {
+            return;
+        }
+
+        AudioPlayheadSeconds = seconds;
+    }
+
+    /// <summary>
+    /// Synchronizes play/pause button state with the standalone WPF MediaPlayer.
+    /// </summary>
+    public void SetAudioPlayingState(bool isPlaying)
+    {
+        IsAudioPlaying = isPlaying;
+    }
+
+    /// <summary>
+    /// Surfaces a non-fatal standalone audio playback failure in the status bar and activity log.
+    /// </summary>
+    public void ReportAudioPlaybackError(string? reason)
+    {
+        IsAudioPlaying = false;
+        string details = string.IsNullOrWhiteSpace(reason) ? "Unsupported or unreadable .mp3 stream." : reason.Trim();
+        StatusText = $"Music Track playback failed: {details}";
+        AppendLog($"[AUDIO-PLAYBACK] {StatusText}");
+    }
+
+    /// <summary>
+    /// Handles Drag &amp; Drop onto the Music Track panel, validating that an .mp3 file was provided
+    /// and launching automatic local waveform + BPM analysis.
+    /// </summary>
+    public async Task ImportAudioTrackDropAsync(IReadOnlyList<string> droppedPaths)
+    {
+        if (!CanRunWhenIdle() || droppedPaths is null || droppedPaths.Count == 0)
+        {
+            return;
+        }
+
+        string? mp3Candidate = droppedPaths.FirstOrDefault(p =>
+            !string.IsNullOrWhiteSpace(p) &&
+            ReelProjectValidator.IsSafeAbsolutePath(p, out _) &&
+            ReelProjectValidator.SupportedAudioExtensions.Contains(Path.GetExtension(p.Trim())) &&
+            File.Exists(p.Trim()));
+
+        if (mp3Candidate is null)
+        {
+            StatusText = "Music Track accepts .mp3 files only. Please drop a valid .mp3 audio track.";
+            AppendLog("[AUDIO] Ignored dropped item(s): no .mp3 file found.");
+            return;
+        }
+
+        await LoadAndAnalyzeAudioTrackAsync(mp3Candidate);
+    }
+
+    /// <summary>
+    /// Commits a manually edited Audio Start (s) value and automatically recalculates beat phase (and BPM
+    /// unless manually overridden) so downstream video cuts align to the new start offset.
+    /// </summary>
+    public async Task CommitAudioStartOffsetEditAsync()
+    {
+        if (!CanRunWhenIdle() || !HasAudioTrack)
+        {
+            return;
+        }
+
+        if (!TryParseDecimalInput(AudioStartOffsetText, out double parsed) || parsed < 0.0)
+        {
+            StatusText = "Audio start offset must be a non-negative number (seconds).";
+            return;
+        }
+
+        double maxAllowed = _probedAudioDurationSeconds.HasValue
+            ? Math.Max(0.0, _probedAudioDurationSeconds.Value - 0.1)
+            : parsed;
+        double clamped = Math.Round(Math.Min(parsed, maxAllowed), 2);
+        string formatted = clamped.ToString("0.##", CultureInfo.InvariantCulture);
+        if (!string.Equals(AudioStartOffsetText, formatted, StringComparison.Ordinal))
+        {
+            AudioStartOffsetText = formatted;
+        }
+
+        if (_lastAnalyzedAudioStartSeconds.HasValue && Math.Abs(_lastAnalyzedAudioStartSeconds.Value - clamped) < 0.01)
+        {
+            return;
+        }
+
+        await RecalculateRhythmForAudioStartAsync(forceFullBpmDetection: false);
+    }
+
     private async Task BrowseAudioTrackAsync()
     {
         var dialog = new OpenFileDialog
@@ -831,9 +1095,18 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             return;
         }
 
-        AudioTrackPath = dialog.FileName;
-        _detectedBpmValue = null;
-        _probedAudioDurationSeconds = null;
+        await LoadAndAnalyzeAudioTrackAsync(dialog.FileName);
+    }
+
+    private async Task LoadAndAnalyzeAudioTrackAsync(string filePath)
+    {
+        AudioTrackMediaCleared?.Invoke(this, EventArgs.Empty);
+        AudioTrackPath = filePath.Trim();
+        AudioStartOffsetText = "0";
+        SetProgrammaticManualBpm(string.Empty);
+        BeatOffsetText = "0";
+        _isManualBpmOverride = false;
+        _lastAnalyzedAudioStartSeconds = null;
 
         ValidationResult audioValidation = _projectValidator.ValidateAudioTrackForAnalysis(AudioTrackPath);
         if (!audioValidation.IsValid)
@@ -846,19 +1119,49 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         BeginOperation();
         try
         {
-            StatusText = "Inspecting .mp3 duration (read-only)...";
-            double duration = await Task.Run(
-                () => _audioBpmService.ProbeAudioDurationAsync(AudioTrackPath, _operationCts!.Token),
+            OperationProgressPercent = 20.0;
+            double analysisWindow = ResolveBpmAnalysisWindowSeconds();
+            StatusText = $"Analyzing '{Path.GetFileName(AudioTrackPath)}' locally (waveform + BPM, read-only)...";
+            AppendLog($"[AUDIO] Auto-analyzing '{Path.GetFileName(AudioTrackPath)}' (waveform + BPM, read-only)...");
+
+            AudioTrackAnalysisResult result = await Task.Run(
+                () => _audioBpmService.AnalyzeTrackAsync(
+                    AudioTrackPath,
+                    startOffsetSeconds: 0.0,
+                    analysisWindowSeconds: analysisWindow,
+                    waveformBucketCount: WaveformBucketCount,
+                    _operationCts!.Token),
                 CancellationToken.None);
 
-            _probedAudioDurationSeconds = duration;
+            _probedAudioDurationSeconds = result.Bpm.AudioDurationSeconds;
+            _detectedBpmValue = result.Bpm.DetectedBpm;
+            _isManualBpmOverride = false;
+            SetProgrammaticManualBpm(result.Bpm.DetectedBpm.ToString("0.#", CultureInfo.InvariantCulture));
+            BeatOffsetText = result.Bpm.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+            _lastAnalyzedAudioStartSeconds = 0.0;
+            AudioPlayheadSeconds = 0.0;
+            AudioWaveform = result.Waveform;
+
+            OnPropertyChanged(nameof(HasAudioTrack));
+            OnPropertyChanged(nameof(AudioDurationSeconds));
+            OnPropertyChanged(nameof(AudioStartSecondsValue));
             OnPropertyChanged(nameof(AudioInfoSummary));
-            StatusText = $"Loaded '{Path.GetFileName(AudioTrackPath)}' ({duration:0.##}s). Click 'Detect BPM' or enter BPM manually.";
-            AppendLog($"[AUDIO] Loaded '{Path.GetFileName(AudioTrackPath)}' ({duration:0.##}s).");
+            _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+            _jumpToAudioStartCommand.RaiseCanExecuteChanged();
+
+            AudioTrackMediaReady?.Invoke(this, AudioTrackPath);
+
+            OperationProgressPercent = 100.0;
+            StatusText =
+                $"Loaded '{Path.GetFileName(AudioTrackPath)}' ({result.Bpm.AudioDurationSeconds:0.##}s) | " +
+                $"Detected {result.Bpm.DetectedBpm:0.#} BPM (beat offset {result.Bpm.SuggestedBeatOffsetSeconds:0.###}s, confidence {result.Bpm.Confidence:0.00}). " +
+                "Audition on the waveform and click 'Set Start Here' to pick the reel start point.";
+            AppendLog($"[AUDIO] {StatusText}");
         }
         catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
         {
-            StatusText = "Audio probe cancelled.";
+            StatusText = "Audio track analysis cancelled.";
+            AppendLog("[AUDIO] Analysis cancelled by user.");
         }
         finally
         {
@@ -868,14 +1171,59 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
     private void ClearAudioTrack()
     {
+        AudioTrackMediaCleared?.Invoke(this, EventArgs.Empty);
         AudioTrackPath = string.Empty;
+        AudioStartOffsetText = "0";
+        SetProgrammaticManualBpm(string.Empty);
+        BeatOffsetText = "0";
         _probedAudioDurationSeconds = null;
         _detectedBpmValue = null;
+        _audioWaveform = null;
+        _audioPlayheadSeconds = 0.0;
+        _isAudioPlaying = false;
+        _isManualBpmOverride = false;
+        _lastAnalyzedAudioStartSeconds = null;
+        OnPropertyChanged(nameof(AudioWaveform));
+        OnPropertyChanged(nameof(HasAudioTrack));
+        OnPropertyChanged(nameof(AudioDurationSeconds));
+        OnPropertyChanged(nameof(AudioStartSecondsValue));
+        OnPropertyChanged(nameof(AudioPlayheadSeconds));
+        OnPropertyChanged(nameof(IsAudioPlaying));
+        OnPropertyChanged(nameof(AudioPlayPauseLabel));
+        OnPropertyChanged(nameof(AudioPlaybackTimeText));
         OnPropertyChanged(nameof(AudioInfoSummary));
+        _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+        _jumpToAudioStartCommand.RaiseCanExecuteChanged();
         StatusText = "Audio track removed from project (original .mp3 untouched).";
     }
 
-    private async Task DetectBpmAsync()
+    private void JumpToAudioStart()
+    {
+        if (!HasAudioTrack)
+        {
+            return;
+        }
+
+        double target = AudioStartSecondsValue;
+        AudioPlayheadSeconds = target;
+        SeekAudioTrackRequested?.Invoke(this, target);
+    }
+
+    private async Task SetAudioStartFromPlayheadAsync()
+    {
+        if (!CanRunWhenIdle() || !HasAudioTrack)
+        {
+            return;
+        }
+
+        double target = Math.Round(AudioPlayheadSeconds, 2);
+        AudioStartOffsetText = target.ToString("0.##", CultureInfo.InvariantCulture);
+        await RecalculateRhythmForAudioStartAsync(forceFullBpmDetection: false);
+    }
+
+    private Task DetectBpmAsync() => RecalculateRhythmForAudioStartAsync(forceFullBpmDetection: true);
+
+    private async Task RecalculateRhythmForAudioStartAsync(bool forceFullBpmDetection)
     {
         ValidationResult audioValidation = _projectValidator.ValidateAudioTrackForAnalysis(AudioTrackPath);
         if (!audioValidation.IsValid)
@@ -890,35 +1238,143 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             return;
         }
 
+        double parsedManualBpm = 0.0;
+        bool preserveManualBpm = !forceFullBpmDetection &&
+                                 _isManualBpmOverride &&
+                                 TryParseDecimalInput(ManualBpmText, out parsedManualBpm) &&
+                                 parsedManualBpm is >= 30.0 and <= 300.0;
+        double effectiveManualBpm = preserveManualBpm ? parsedManualBpm : 0.0;
+
+        bool needWaveform = AudioWaveform is null;
+        double analysisWindow = ResolveBpmAnalysisWindowSeconds();
+
         BeginOperation();
         try
         {
             OperationProgressPercent = 25.0;
-            StatusText = "Analyzing .mp3 tempo locally via FFmpeg PCM pipe...";
-            AppendLog($"[BPM] Detecting BPM for '{Path.GetFileName(AudioTrackPath)}' starting at {audioStart:0.##}s...");
+            if (needWaveform)
+            {
+                StatusText = $"Analyzing '{Path.GetFileName(AudioTrackPath)}' locally (waveform + BPM from {audioStart:0.##}s)...";
+                AppendLog($"[AUDIO] Analyzing waveform and BPM starting at {audioStart:0.##}s...");
 
-            AudioBpmDetectionResult result = await Task.Run(
-                () => _audioBpmService.DetectBpmAsync(AudioTrackPath, audioStart, 45.0, _operationCts!.Token),
-                CancellationToken.None);
+                AudioTrackAnalysisResult fullResult = await Task.Run(
+                    () => _audioBpmService.AnalyzeTrackAsync(
+                        AudioTrackPath,
+                        audioStart,
+                        analysisWindow,
+                        WaveformBucketCount,
+                        _operationCts!.Token),
+                    CancellationToken.None);
 
-            _probedAudioDurationSeconds = result.AudioDurationSeconds;
-            _detectedBpmValue = result.DetectedBpm;
-            ManualBpmText = result.DetectedBpm.ToString("0.#", CultureInfo.InvariantCulture);
-            BeatOffsetText = result.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                _probedAudioDurationSeconds = fullResult.Bpm.AudioDurationSeconds;
+                AudioWaveform = fullResult.Waveform;
+                AudioTrackMediaReady?.Invoke(this, AudioTrackPath);
+
+                if (preserveManualBpm)
+                {
+                    AudioBpmDetectionResult phaseResult = await Task.Run(
+                        () => _audioBpmService.DetectBeatOffsetForKnownBpmAsync(
+                            AudioTrackPath,
+                            audioStart,
+                            analysisWindow,
+                            effectiveManualBpm,
+                            _operationCts!.Token),
+                        CancellationToken.None);
+
+                    BeatOffsetText = phaseResult.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                    _lastAnalyzedAudioStartSeconds = audioStart;
+                    StatusText = BuildAudioStartUpdatedStatus(
+                        $"Audio Start set to {audioStart:0.##}s. Preserved manual {effectiveManualBpm:0.#} BPM and aligned beat offset to {phaseResult.SuggestedBeatOffsetSeconds:0.###}s.");
+                }
+                else
+                {
+                    _detectedBpmValue = fullResult.Bpm.DetectedBpm;
+                    _isManualBpmOverride = false;
+                    SetProgrammaticManualBpm(fullResult.Bpm.DetectedBpm.ToString("0.#", CultureInfo.InvariantCulture));
+                    BeatOffsetText = fullResult.Bpm.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                    _lastAnalyzedAudioStartSeconds = audioStart;
+                    StatusText = BuildAudioStartUpdatedStatus(
+                        $"Detected {fullResult.Bpm.DetectedBpm:0.#} BPM from {audioStart:0.##}s (beat offset {fullResult.Bpm.SuggestedBeatOffsetSeconds:0.###}s, confidence {fullResult.Bpm.Confidence:0.00}).");
+                }
+            }
+            else if (preserveManualBpm)
+            {
+                StatusText = $"Aligning beat phase to manual {effectiveManualBpm:0.#} BPM at {audioStart:0.##}s...";
+                AppendLog($"[BPM] Aligning beat offset for manual {effectiveManualBpm:0.#} BPM starting at {audioStart:0.##}s...");
+
+                AudioBpmDetectionResult phaseResult = await Task.Run(
+                    () => _audioBpmService.DetectBeatOffsetForKnownBpmAsync(
+                        AudioTrackPath,
+                        audioStart,
+                        analysisWindow,
+                        effectiveManualBpm,
+                        _operationCts!.Token),
+                    CancellationToken.None);
+
+                _probedAudioDurationSeconds = phaseResult.AudioDurationSeconds;
+                BeatOffsetText = phaseResult.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                _lastAnalyzedAudioStartSeconds = audioStart;
+                StatusText = BuildAudioStartUpdatedStatus(
+                    $"Audio Start set to {audioStart:0.##}s. Preserved manual {effectiveManualBpm:0.#} BPM and aligned beat offset to {phaseResult.SuggestedBeatOffsetSeconds:0.###}s.");
+            }
+            else
+            {
+                StatusText = $"Analyzing .mp3 tempo locally from {audioStart:0.##}s via FFmpeg PCM pipe...";
+                AppendLog($"[BPM] Detecting BPM for '{Path.GetFileName(AudioTrackPath)}' starting at {audioStart:0.##}s...");
+
+                AudioBpmDetectionResult result = await Task.Run(
+                    () => _audioBpmService.DetectBpmAsync(AudioTrackPath, audioStart, analysisWindow, _operationCts!.Token),
+                    CancellationToken.None);
+
+                _probedAudioDurationSeconds = result.AudioDurationSeconds;
+                _detectedBpmValue = result.DetectedBpm;
+                _isManualBpmOverride = false;
+                SetProgrammaticManualBpm(result.DetectedBpm.ToString("0.#", CultureInfo.InvariantCulture));
+                BeatOffsetText = result.SuggestedBeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                _lastAnalyzedAudioStartSeconds = audioStart;
+                StatusText = BuildAudioStartUpdatedStatus(
+                    $"Detected {result.DetectedBpm:0.#} BPM from {audioStart:0.##}s (beat offset {result.SuggestedBeatOffsetSeconds:0.###}s, confidence {result.Confidence:0.00}).");
+            }
+
+            OnPropertyChanged(nameof(HasAudioTrack));
+            OnPropertyChanged(nameof(AudioDurationSeconds));
+            OnPropertyChanged(nameof(AudioStartSecondsValue));
             OnPropertyChanged(nameof(AudioInfoSummary));
+            _setAudioStartFromPlayheadCommand.RaiseCanExecuteChanged();
+            _jumpToAudioStartCommand.RaiseCanExecuteChanged();
 
             OperationProgressPercent = 100.0;
-            StatusText = $"Detected {result.DetectedBpm:0.#} BPM (beat offset {result.SuggestedBeatOffsetSeconds:0.###}s, confidence {result.Confidence:0.00}). You can adjust BPM manually at any time.";
             AppendLog($"[BPM] {StatusText}");
         }
         catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
         {
-            StatusText = "BPM detection cancelled.";
+            StatusText = "Audio analysis cancelled.";
             AppendLog("[BPM] Cancelled by user.");
         }
         finally
         {
             EndOperation();
+        }
+    }
+
+    private string BuildAudioStartUpdatedStatus(string baseMessage) =>
+        TimelineSlots.Count > 0
+            ? $"{baseMessage} Existing timeline slots were kept; click 'Generate Reel' or 'Render Preview' to apply the new audio start."
+            : baseMessage;
+
+    private double ResolveBpmAnalysisWindowSeconds() =>
+        Math.Clamp(Math.Max(TargetDurationSecondsValue, 30.0), 30.0, 60.0);
+
+    private void SetProgrammaticManualBpm(string value)
+    {
+        _isProgrammaticBpmUpdate = true;
+        try
+        {
+            ManualBpmText = value;
+        }
+        finally
+        {
+            _isProgrammaticBpmUpdate = false;
         }
     }
 
@@ -1408,14 +1864,17 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                 return (IReadOnlyList<LoadedWorkspaceAsset>)list;
             }, _operationCts.Token);
 
+            AudioWaveformData? loadedWaveform = null;
             double? probedAudioDuration = null;
             if (!string.IsNullOrWhiteSpace(doc.AudioTrackPath) && File.Exists(doc.AudioTrackPath))
             {
                 try
                 {
-                    probedAudioDuration = await Task.Run(
-                        () => _audioBpmService.ProbeAudioDurationAsync(doc.AudioTrackPath, _operationCts.Token),
+                    StatusText = "Building amplitude waveform preview for project audio (read-only)...";
+                    loadedWaveform = await Task.Run(
+                        () => _audioBpmService.ExtractWaveformAsync(doc.AudioTrackPath, WaveformBucketCount, _operationCts.Token),
                         CancellationToken.None);
+                    probedAudioDuration = loadedWaveform.AudioDurationSeconds;
                 }
                 catch (OperationCanceledException) when (_operationCts.IsCancellationRequested)
                 {
@@ -1428,6 +1887,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             }
 
             ClearActivePreviewMedia();
+            AudioTrackMediaCleared?.Invoke(this, EventArgs.Empty);
 
             ProjectName = doc.ProjectName;
             SelectedResolution = doc.ResolutionPreset;
@@ -1442,10 +1902,22 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             AudioStartOffsetText = doc.AudioStartOffsetSeconds.ToString("0.##", CultureInfo.InvariantCulture);
             _detectedBpmValue = doc.DetectedBpm;
             _probedAudioDurationSeconds = probedAudioDuration;
-            ManualBpmText = (doc.ManualBpm ?? doc.DetectedBpm)?.ToString("0.#", CultureInfo.InvariantCulture) ?? string.Empty;
+            bool loadedManualOverride = doc.ManualBpm.HasValue &&
+                                        (!doc.DetectedBpm.HasValue || Math.Abs(doc.ManualBpm.Value - doc.DetectedBpm.Value) > 0.05);
+            SetProgrammaticManualBpm((doc.ManualBpm ?? doc.DetectedBpm)?.ToString("0.#", CultureInfo.InvariantCulture) ?? string.Empty);
+            _isManualBpmOverride = loadedManualOverride;
             BeatOffsetText = doc.BeatOffsetSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+            _lastAnalyzedAudioStartSeconds = doc.AudioStartOffsetSeconds;
+            AudioPlayheadSeconds = doc.AudioStartOffsetSeconds;
+            AudioWaveform = loadedWaveform;
             SelectedCutCadenceOption = AvailableCutCadences.FirstOrDefault(c => c.Value == doc.CutCadence) ?? AvailableCutCadences[0];
             AssemblyPrompt = doc.AssemblyPrompt;
+
+            if (loadedWaveform is not null && !string.IsNullOrWhiteSpace(AudioTrackPath))
+            {
+                AudioTrackMediaReady?.Invoke(this, AudioTrackPath);
+                SeekAudioTrackRequested?.Invoke(this, AudioStartSecondsValue);
+            }
 
             WorkspaceAssets.Clear();
             foreach (LoadedWorkspaceAsset hydrated in hydratedAssets)

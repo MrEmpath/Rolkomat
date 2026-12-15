@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Rollkomat.App.ViewModels;
 
@@ -14,10 +16,14 @@ public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
     private readonly DispatcherTimer _previewTimer;
+    private readonly DispatcherTimer _musicTimer;
+    private readonly MediaPlayer _musicPlayer = new();
     private UserGuideWindow? _userGuideWindow;
     private bool _isSynchronizingPasswordBox;
     private bool _isUpdatingSeekSlider;
     private bool _isUserDraggingSeekSlider;
+    private bool _isMusicLoaded;
+    private bool _isMusicPlaying;
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -46,10 +52,21 @@ public partial class MainWindow : Window
         };
         _previewTimer.Tick += OnPreviewTimerTick;
 
+        _musicTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(50)
+        };
+        _musicTimer.Tick += OnMusicTimerTick;
+        _musicPlayer.MediaEnded += OnMusicMediaEnded;
+        _musicPlayer.MediaFailed += OnMusicMediaFailed;
+
         _viewModel.BearerTokenCleared += OnBearerTokenCleared;
         _viewModel.ReelBuilder.PreviewMediaCleared += OnPreviewMediaCleared;
         _viewModel.ReelBuilder.PreviewMediaReady += OnPreviewMediaReady;
         _viewModel.ReelBuilder.SeekPreviewRequested += OnSeekPreviewRequested;
+        _viewModel.ReelBuilder.AudioTrackMediaCleared += OnAudioTrackMediaCleared;
+        _viewModel.ReelBuilder.AudioTrackMediaReady += OnAudioTrackMediaReady;
+        _viewModel.ReelBuilder.SeekAudioTrackRequested += OnSeekAudioTrackRequested;
         Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
     }
@@ -190,6 +207,233 @@ public partial class MainWindow : Window
     }
 
     // =========================================================================
+    // Module 2 Music Track Drag & Drop, Waveform Scrubbing & Standalone Player
+    // =========================================================================
+
+    private void OnAudioDropZonePreviewDragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && _viewModel.ReelBuilder.IsNotBusy)
+        {
+            e.Effects = DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+
+        e.Handled = true;
+    }
+
+    private async void OnAudioDropZoneDrop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] droppedPaths && droppedPaths.Length > 0)
+        {
+            e.Handled = true;
+            try
+            {
+                await _viewModel.ReelBuilder.ImportAudioTrackDropAsync(droppedPaths);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Could not load dropped audio track: {ex.Message}", "Audio Track Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private async void OnAudioStartTextBoxLostFocus(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _viewModel.ReelBuilder.CommitAudioStartOffsetEditAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not recalculate beat offset: {ex.Message}", "Audio Analysis Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void OnAudioStartTextBoxKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        try
+        {
+            await _viewModel.ReelBuilder.CommitAudioStartOffsetEditAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not recalculate beat offset: {ex.Message}", "Audio Analysis Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnAudioTrackMediaCleared(object? sender, EventArgs e)
+    {
+        _musicTimer.Stop();
+        _musicPlayer.Stop();
+        _musicPlayer.Close();
+        _isMusicLoaded = false;
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.SetAudioPlayingState(false);
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(0.0);
+    }
+
+    private void OnAudioTrackMediaReady(object? sender, string audioFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(audioFilePath))
+        {
+            return;
+        }
+
+        _musicTimer.Stop();
+        _musicPlayer.Stop();
+        _musicPlayer.Close();
+        _musicPlayer.Open(new Uri(audioFilePath, UriKind.Absolute));
+        _musicPlayer.Position = TimeSpan.FromSeconds(_viewModel.ReelBuilder.AudioPlayheadSeconds);
+        _isMusicLoaded = true;
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.SetAudioPlayingState(false);
+    }
+
+    private void OnSeekAudioTrackRequested(object? sender, double targetSeconds)
+    {
+        if (!_isMusicLoaded)
+        {
+            return;
+        }
+
+        double clamped = Math.Max(0.0, targetSeconds);
+        if (_viewModel.ReelBuilder.AudioDurationSeconds > 0.0)
+        {
+            clamped = Math.Min(clamped, _viewModel.ReelBuilder.AudioDurationSeconds);
+        }
+
+        _musicPlayer.Position = TimeSpan.FromSeconds(clamped);
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(clamped);
+    }
+
+    private void OnAudioWaveformScrubRequested(object? sender, double targetSeconds)
+    {
+        double clamped = Math.Max(0.0, targetSeconds);
+        if (_viewModel.ReelBuilder.AudioDurationSeconds > 0.0)
+        {
+            clamped = Math.Min(clamped, _viewModel.ReelBuilder.AudioDurationSeconds);
+        }
+
+        if (_isMusicLoaded)
+        {
+            _musicPlayer.Position = TimeSpan.FromSeconds(clamped);
+        }
+
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(clamped);
+    }
+
+    private void OnAudioTrackPlayPauseClick(object sender, RoutedEventArgs e)
+    {
+        if (!_isMusicLoaded)
+        {
+            return;
+        }
+
+        if (_isMusicPlaying)
+        {
+            PauseMusicTrack();
+            return;
+        }
+
+        // Prevent overlapping audio with the rendered reel video preview player.
+        PauseVideoPreviewIfActive();
+
+        double duration = _viewModel.ReelBuilder.AudioDurationSeconds;
+        if (duration > 0.0 && _musicPlayer.Position.TotalSeconds >= duration - 0.1)
+        {
+            _musicPlayer.Position = TimeSpan.FromSeconds(_viewModel.ReelBuilder.AudioStartSecondsValue);
+            _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(_viewModel.ReelBuilder.AudioStartSecondsValue);
+        }
+
+        _musicPlayer.Play();
+        _isMusicPlaying = true;
+        _viewModel.ReelBuilder.SetAudioPlayingState(true);
+        _musicTimer.Start();
+    }
+
+    private void OnAudioTrackStopClick(object sender, RoutedEventArgs e)
+    {
+        if (!_isMusicLoaded)
+        {
+            return;
+        }
+
+        _musicTimer.Stop();
+        _musicPlayer.Stop();
+        double resetTarget = _viewModel.ReelBuilder.AudioStartSecondsValue;
+        _musicPlayer.Position = TimeSpan.FromSeconds(resetTarget);
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.SetAudioPlayingState(false);
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(resetTarget);
+    }
+
+    private void OnMusicTimerTick(object? sender, EventArgs e)
+    {
+        if (!_isMusicLoaded || !_isMusicPlaying)
+        {
+            return;
+        }
+
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(_musicPlayer.Position.TotalSeconds);
+    }
+
+    private void OnMusicMediaEnded(object? sender, EventArgs e)
+    {
+        _musicTimer.Stop();
+        _musicPlayer.Pause();
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.SetAudioPlayingState(false);
+        _viewModel.ReelBuilder.SetAudioPlayheadFromPlayer(_viewModel.ReelBuilder.AudioDurationSeconds);
+    }
+
+    private void OnMusicMediaFailed(object? sender, ExceptionEventArgs e)
+    {
+        _musicTimer.Stop();
+        _isMusicLoaded = false;
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.ReportAudioPlaybackError(e.ErrorException?.Message);
+    }
+
+    private void PauseMusicTrack()
+    {
+        if (!_isMusicLoaded && !_isMusicPlaying)
+        {
+            return;
+        }
+
+        _musicTimer.Stop();
+        _musicPlayer.Pause();
+        _isMusicPlaying = false;
+        _viewModel.ReelBuilder.SetAudioPlayingState(false);
+    }
+
+    private void PauseVideoPreviewIfActive()
+    {
+        if (PreviewPlayer.Source is null)
+        {
+            return;
+        }
+
+        PreviewPlayer.Pause();
+        _previewTimer.Stop();
+        UpdatePreviewTimeDisplay();
+    }
+
+    // =========================================================================
     // Module 2 In-App MediaElement Preview Controls
     // =========================================================================
 
@@ -220,6 +464,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        PauseMusicTrack();
         PreviewPlayer.Source = new Uri(videoFilePath, UriKind.Absolute);
         PreviewPlayer.Position = TimeSpan.Zero;
         PreviewPlayer.Play();
@@ -276,6 +521,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        PauseMusicTrack();
         PreviewPlayer.Play();
         _previewTimer.Start();
     }
@@ -369,10 +615,20 @@ public partial class MainWindow : Window
         _previewTimer.Stop();
         _previewTimer.Tick -= OnPreviewTimerTick;
 
+        _musicTimer.Stop();
+        _musicTimer.Tick -= OnMusicTimerTick;
+        _musicPlayer.MediaEnded -= OnMusicMediaEnded;
+        _musicPlayer.MediaFailed -= OnMusicMediaFailed;
+        _musicPlayer.Stop();
+        _musicPlayer.Close();
+
         _viewModel.BearerTokenCleared -= OnBearerTokenCleared;
         _viewModel.ReelBuilder.PreviewMediaCleared -= OnPreviewMediaCleared;
         _viewModel.ReelBuilder.PreviewMediaReady -= OnPreviewMediaReady;
         _viewModel.ReelBuilder.SeekPreviewRequested -= OnSeekPreviewRequested;
+        _viewModel.ReelBuilder.AudioTrackMediaCleared -= OnAudioTrackMediaCleared;
+        _viewModel.ReelBuilder.AudioTrackMediaReady -= OnAudioTrackMediaReady;
+        _viewModel.ReelBuilder.SeekAudioTrackRequested -= OnSeekAudioTrackRequested;
 
         PreviewPlayer.Stop();
         PreviewPlayer.Close();

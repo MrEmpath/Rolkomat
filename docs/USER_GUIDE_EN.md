@@ -136,12 +136,15 @@ Add files using buttons or **Windows Explorer Drag & Drop** (duplicate paths are
 - **Still images (`.jpg`, `.jpeg`, `.png`, `.bmp`)** — ideal for title cards, logos, or end slates. Configure each image's display duration and placement (`Auto`, `Start`, or `End`).
 - **`Required` (`Must-include`) checkbox:** Check this for any clip or still image that **must** appear in the generated reel.
 
-### Step 3: `.mp3` Music Track, BPM & Cut Cadence
+### Step 3: `.mp3` Music Track, Amplitude Waveform, Audition Player, BPM & Cut Cadence
 
-1. Load an optional **`.mp3`** audio track (`ffprobe` inspects its duration read-only).
-2. **Audio Start Offset (s):** Skip a slow song intro by starting playback at, e.g., `15` seconds into the track.
-3. **Detect BPM:** Analyzes the `.mp3` 100% locally (FFmpeg PCM decode + C# onset/autocorrelation detector) to estimate tempo in Beats Per Minute (**BPM**). You can also enter BPM manually (`30–300`).
-4. **Beat Offset (s):** Fine-tunes the start of the beat grid (e.g., `0.25`) if the first strong drum hit does not land exactly at `0.000 s`.
+1. **Automatic Local Analysis (Browse or Drag & Drop):** Load an optional **`.mp3`** audio track via **`Browse .mp3...`** or **Drag & Drop** directly onto the Music Track panel. Rollkomat automatically runs a single-pass, strictly read-only local FFmpeg + C# analysis to inspect duration, build the full-track **amplitude waveform** (peak + RMS bars), and estimate **BPM** and **Beat Offset (s)**.
+2. **Interactive Amplitude Waveform & Standalone Player:**
+   - The waveform displays the full track's amplitude envelope, a dynamic **`mm:ss` time axis** with hover timestamp preview, the **highlighted active reel window** (`[Audio Start .. Audio Start + Target Duration]`, showing a truncation warning if the reel extends past the end of the track), a green **`START`** marker, and an amber playback **playhead**.
+   - **Click or drag** anywhere on the waveform to scrub audition playback freely without accidentally moving `Audio Start (s)`.
+   - Use **`Play / Pause`**, **`Stop`**, **`Jump to Start`**, and **`Set Start Here`** (which commits the current playhead timestamp into `Audio Start (s)`). Starting music playback automatically pauses the bottom video `PreviewPlayer`, and vice versa.
+3. **Automatic Beat Alignment on `Audio Start (s)` Changes:** Whenever you set a new `Audio Start (s)` via **`Set Start Here`** or by editing the field, Rollkomat automatically recalculates **BPM and Beat Offset (s)** for the new segment so upcoming video cuts lock cleanly onto the beat. If you manually typed a custom BPM (`30–300`), Rollkomat preserves your manual BPM and automatically re-aligns only **`Beat Offset (s)`**. Click **`Detect BPM`** anytime to force a fresh full re-analysis.
+4. **Project Load Behavior:** Loading a saved `.rkmproj` with an `.mp3` track automatically reconstructs the amplitude waveform in the background without overwriting your saved `Audio Start`, `BPM`, or `Beat Offset`.
 5. **Cut Cadence:** Controls how frequently cuts happen relative to the beat:
    - Fixed beat intervals: **`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats** (e.g., at 120 BPM, 1 beat = 0.5 s, so `4 beats` cuts every 2 seconds).
    - **`AI Mode`:** Lets the Text LLM vary shot lengths musically (shorter cuts for energetic moments, longer holds for calmer scenes).

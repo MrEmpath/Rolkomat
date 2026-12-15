@@ -15,7 +15,12 @@ public sealed class FfmpegAudioBpmService : IAudioBpmService
 {
     private const int AnalysisSampleRate = 11025;
     private const int MaxPcmBytesToRead = AnalysisSampleRate * 90 * sizeof(float); // Cap at 90s mono float32 (~3.9 MB)
+    private const double MaxWaveformDurationSeconds = 3600.0; // Cap streaming full-track decode at 60 minutes
+    private const int MinWaveformBuckets = 20;
+    private const int MaxWaveformBuckets = 1200;
+    private const int DefaultWaveformBuckets = 320;
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan FullTrackCommandTimeout = TimeSpan.FromSeconds(90);
 
     private readonly string _ffmpegPath;
     private readonly string _ffprobePath;
@@ -105,6 +110,352 @@ public sealed class FfmpegAudioBpmService : IAudioBpmService
             SuggestedBeatOffsetSeconds: Math.Round(beatOffset, 3),
             AudioDurationSeconds: totalDuration,
             Confidence: Math.Round(confidence, 3));
+    }
+
+    /// <inheritdoc />
+    public async Task<AudioBpmDetectionResult> DetectBeatOffsetForKnownBpmAsync(
+        string audioFilePath,
+        double startOffsetSeconds,
+        double analysisWindowSeconds,
+        double knownBpm,
+        CancellationToken cancellationToken)
+    {
+        if (!double.IsFinite(knownBpm) || knownBpm < 30.0 || knownBpm > 300.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(knownBpm), "Known BPM must be between 30 and 300.");
+        }
+
+        double totalDuration = await ProbeAudioDurationAsync(audioFilePath, cancellationToken);
+
+        double safeStart = double.IsFinite(startOffsetSeconds) && startOffsetSeconds > 0.0
+            ? Math.Min(startOffsetSeconds, Math.Max(0.0, totalDuration - 1.0))
+            : 0.0;
+
+        double safeWindow = double.IsFinite(analysisWindowSeconds) && analysisWindowSeconds >= 4.0
+            ? Math.Min(analysisWindowSeconds, 60.0)
+            : 45.0;
+
+        string[] args =
+        [
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-ss", safeStart.ToString("0.###", CultureInfo.InvariantCulture),
+            "-i", audioFilePath.Trim(),
+            "-t", safeWindow.ToString("0.###", CultureInfo.InvariantCulture),
+            "-vn",
+            "-ac", "1",
+            "-ar", AnalysisSampleRate.ToString(CultureInfo.InvariantCulture),
+            "-f", "f32le",
+            "pipe:1"
+        ];
+
+        byte[] pcmBytes = await RunBinaryStdoutProcessAsync(_ffmpegPath, args, cancellationToken);
+        int sampleCount = pcmBytes.Length / sizeof(float);
+        if (sampleCount < AnalysisSampleRate)
+        {
+            return new AudioBpmDetectionResult(
+                DetectedBpm: Math.Round(knownBpm, 1),
+                SuggestedBeatOffsetSeconds: 0.0,
+                AudioDurationSeconds: totalDuration,
+                Confidence: 0.0);
+        }
+
+        var samples = new float[sampleCount];
+        Buffer.BlockCopy(pcmBytes, 0, samples, 0, sampleCount * sizeof(float));
+
+        double beatOffset = BpmDetectorMath.EstimateBeatOffsetForKnownBpm(samples, AnalysisSampleRate, knownBpm);
+        return new AudioBpmDetectionResult(
+            DetectedBpm: Math.Round(knownBpm, 1),
+            SuggestedBeatOffsetSeconds: Math.Round(beatOffset, 3),
+            AudioDurationSeconds: totalDuration,
+            Confidence: 1.0);
+    }
+
+    /// <inheritdoc />
+    public async Task<AudioWaveformData> ExtractWaveformAsync(
+        string audioFilePath,
+        int bucketCount,
+        CancellationToken cancellationToken)
+    {
+        double totalDuration = await ProbeAudioDurationAsync(audioFilePath, cancellationToken);
+        int safeBuckets = ClampBucketCount(bucketCount);
+        (AudioWaveformData waveform, _) = await StreamFullTrackPcmAsync(
+            audioFilePath,
+            totalDuration,
+            safeBuckets,
+            captureBpmSlice: false,
+            sliceStartSeconds: 0.0,
+            sliceWindowSeconds: 0.0,
+            cancellationToken);
+
+        return waveform;
+    }
+
+    /// <inheritdoc />
+    public async Task<AudioTrackAnalysisResult> AnalyzeTrackAsync(
+        string audioFilePath,
+        double startOffsetSeconds,
+        double analysisWindowSeconds,
+        int waveformBucketCount,
+        CancellationToken cancellationToken)
+    {
+        double totalDuration = await ProbeAudioDurationAsync(audioFilePath, cancellationToken);
+        int safeBuckets = ClampBucketCount(waveformBucketCount);
+
+        double safeStart = double.IsFinite(startOffsetSeconds) && startOffsetSeconds > 0.0
+            ? Math.Min(startOffsetSeconds, Math.Max(0.0, totalDuration - 1.0))
+            : 0.0;
+
+        double safeWindow = double.IsFinite(analysisWindowSeconds) && analysisWindowSeconds >= 4.0
+            ? Math.Min(analysisWindowSeconds, 60.0)
+            : 45.0;
+
+        bool sliceInsideStreamCap = safeStart + Math.Min(safeWindow, 2.0) <= MaxWaveformDurationSeconds;
+        (AudioWaveformData waveform, float[]? sliceSamples) = await StreamFullTrackPcmAsync(
+            audioFilePath,
+            totalDuration,
+            safeBuckets,
+            captureBpmSlice: sliceInsideStreamCap,
+            sliceStartSeconds: safeStart,
+            sliceWindowSeconds: safeWindow,
+            cancellationToken);
+
+        AudioBpmDetectionResult bpmResult;
+        if (sliceSamples is not null && sliceSamples.Length >= AnalysisSampleRate * 2)
+        {
+            (double bpm, double beatOffset, double confidence) = BpmDetectorMath.EstimateTempo(sliceSamples, AnalysisSampleRate);
+            bpmResult = new AudioBpmDetectionResult(
+                DetectedBpm: Math.Round(bpm, 1),
+                SuggestedBeatOffsetSeconds: Math.Round(beatOffset, 3),
+                AudioDurationSeconds: totalDuration,
+                Confidence: Math.Round(confidence, 3));
+        }
+        else if (!sliceInsideStreamCap)
+        {
+            bpmResult = await DetectBpmAsync(audioFilePath, safeStart, safeWindow, cancellationToken);
+        }
+        else
+        {
+            // Very short track (< 2s): return clean fallback BPM while preserving the extracted waveform.
+            bpmResult = new AudioBpmDetectionResult(
+                DetectedBpm: 120.0,
+                SuggestedBeatOffsetSeconds: 0.0,
+                AudioDurationSeconds: totalDuration,
+                Confidence: 0.0);
+        }
+
+        return new AudioTrackAnalysisResult(waveform, bpmResult);
+    }
+
+    private static int ClampBucketCount(int bucketCount) =>
+        bucketCount <= 0
+            ? DefaultWaveformBuckets
+            : Math.Clamp(bucketCount, MinWaveformBuckets, MaxWaveformBuckets);
+
+    private async Task<(AudioWaveformData Waveform, float[]? BpmSliceSamples)> StreamFullTrackPcmAsync(
+        string audioFilePath,
+        double totalDurationSeconds,
+        int bucketCount,
+        bool captureBpmSlice,
+        double sliceStartSeconds,
+        double sliceWindowSeconds,
+        CancellationToken cancellationToken)
+    {
+        double decodedDurationCap = Math.Min(totalDurationSeconds, MaxWaveformDurationSeconds);
+        long expectedTotalSamples = Math.Max(1L, (long)Math.Ceiling(decodedDurationCap * AnalysisSampleRate));
+        long maxStreamBytes = (long)Math.Ceiling(MaxWaveformDurationSeconds * AnalysisSampleRate) * sizeof(float);
+
+        var accumulator = new WaveformEnvelopeAccumulator(bucketCount, expectedTotalSamples);
+
+        long sliceStartSample = captureBpmSlice ? (long)Math.Floor(sliceStartSeconds * AnalysisSampleRate) : 0L;
+        int maxSliceSamples = captureBpmSlice
+            ? Math.Min(MaxPcmBytesToRead / sizeof(float), (int)Math.Ceiling(sliceWindowSeconds * AnalysisSampleRate))
+            : 0;
+        float[]? sliceBuffer = captureBpmSlice && maxSliceSamples > 0 ? new float[maxSliceSamples] : null;
+        int sliceCollected = 0;
+
+        string[] args =
+        [
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-i", audioFilePath.Trim(),
+            "-t", MaxWaveformDurationSeconds.ToString("0.###", CultureInfo.InvariantCulture),
+            "-vn",
+            "-ac", "1",
+            "-ar", AnalysisSampleRate.ToString(CultureInfo.InvariantCulture),
+            "-f", "f32le",
+            "pipe:1"
+        ];
+
+        using Process process = StartConfiguredProcess(_ffmpegPath, args);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        linkedCts.CancelAfter(FullTrackCommandTimeout);
+
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync(linkedCts.Token);
+        Stream stdoutStream = process.StandardOutput.BaseStream;
+
+        byte[] readBuffer = new byte[16384];
+        byte[] leftoverBytes = new byte[sizeof(float)];
+        int leftoverCount = 0;
+        float[] chunkSamples = new float[readBuffer.Length / sizeof(float) + 1];
+
+        long totalBytesRead = 0;
+        long sampleCursor = 0;
+        bool reachedByteCap = false;
+
+        while (true)
+        {
+            int bytesRead = await stdoutStream.ReadAsync(readBuffer, linkedCts.Token);
+            if (bytesRead <= 0)
+            {
+                break;
+            }
+
+            long remaining = maxStreamBytes - totalBytesRead;
+            if (remaining <= 0)
+            {
+                reachedByteCap = true;
+                break;
+            }
+
+            int usableBytes = (int)Math.Min(bytesRead, remaining);
+            totalBytesRead += usableBytes;
+
+            // Combine any trailing partial float32 bytes from the previous read with the new chunk.
+            int sampleCount = DecodeFloat32Chunk(readBuffer, usableBytes, leftoverBytes, ref leftoverCount, chunkSamples);
+            if (sampleCount > 0)
+            {
+                ReadOnlySpan<float> span = chunkSamples.AsSpan(0, sampleCount);
+                accumulator.AppendSamples(span);
+
+                if (sliceBuffer is not null && sliceCollected < sliceBuffer.Length)
+                {
+                    long chunkEndSample = sampleCursor + sampleCount;
+                    long sliceEndSample = sliceStartSample + sliceBuffer.Length;
+                    if (chunkEndSample > sliceStartSample && sampleCursor < sliceEndSample)
+                    {
+                        int srcOffset = (int)Math.Max(0L, sliceStartSample - sampleCursor);
+                        int available = sampleCount - srcOffset;
+                        int toCopy = Math.Min(available, sliceBuffer.Length - sliceCollected);
+                        if (toCopy > 0)
+                        {
+                            span.Slice(srcOffset, toCopy).CopyTo(sliceBuffer.AsSpan(sliceCollected, toCopy));
+                            sliceCollected += toCopy;
+                        }
+                    }
+                }
+
+                sampleCursor += sampleCount;
+            }
+
+            if (totalBytesRead >= maxStreamBytes)
+            {
+                reachedByteCap = true;
+                break;
+            }
+        }
+
+        if (reachedByteCap)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception)
+            {
+                // Process may have exited concurrently.
+            }
+
+            try
+            {
+                await process.WaitForExitAsync(linkedCts.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Ignore timeout after explicit kill on cap completion.
+            }
+
+            // Observe stderrTask cleanly so no unobserved task exception can escape.
+            try
+            {
+                await stderrTask;
+            }
+            catch (Exception)
+            {
+                // Ignored after intentional cap termination.
+            }
+        }
+        else
+        {
+            await WaitOrKillAsync(process, _ffmpegPath, cancellationToken, linkedCts.Token);
+            string stderr = await stderrTask;
+            if (process.ExitCode != 0 && sampleCursor == 0)
+            {
+                throw new InvalidOperationException(
+                    $"FFmpeg failed to decode .mp3 audio for waveform analysis (exit code {process.ExitCode}): {Truncate(stderr, 250)}");
+            }
+        }
+
+        AudioWaveformData waveform = accumulator.Build(totalDurationSeconds);
+        float[]? trimmedSlice = null;
+        if (sliceBuffer is not null && sliceCollected > 0)
+        {
+            trimmedSlice = sliceCollected == sliceBuffer.Length
+                ? sliceBuffer
+                : sliceBuffer[..sliceCollected];
+        }
+
+        return (waveform, trimmedSlice);
+    }
+
+    private static int DecodeFloat32Chunk(
+        byte[] source,
+        int sourceLength,
+        byte[] leftoverBytes,
+        ref int leftoverCount,
+        float[] destination)
+    {
+        int totalSamples = 0;
+        int offset = 0;
+
+        if (leftoverCount > 0)
+        {
+            int needed = sizeof(float) - leftoverCount;
+            if (sourceLength < needed)
+            {
+                Buffer.BlockCopy(source, 0, leftoverBytes, leftoverCount, sourceLength);
+                leftoverCount += sourceLength;
+                return 0;
+            }
+
+            Buffer.BlockCopy(source, 0, leftoverBytes, leftoverCount, needed);
+            destination[totalSamples++] = BitConverter.ToSingle(leftoverBytes, 0);
+            leftoverCount = 0;
+            offset = needed;
+        }
+
+        int remaining = sourceLength - offset;
+        int wholeSamples = remaining / sizeof(float);
+        if (wholeSamples > 0)
+        {
+            Buffer.BlockCopy(source, offset, destination, totalSamples * sizeof(float), wholeSamples * sizeof(float));
+            totalSamples += wholeSamples;
+            offset += wholeSamples * sizeof(float);
+        }
+
+        int tail = sourceLength - offset;
+        if (tail > 0)
+        {
+            Buffer.BlockCopy(source, offset, leftoverBytes, 0, tail);
+            leftoverCount = tail;
+        }
+
+        return totalSamples;
     }
 
     internal static double ParseAudioDurationJson(string json)
@@ -360,69 +711,12 @@ public static class BpmDetectorMath
         ReadOnlySpan<float> monoSamples,
         int sampleRate)
     {
-        if (sampleRate <= 0 || monoSamples.Length < sampleRate)
+        if (!TryBuildOnsetEnvelope(monoSamples, sampleRate, out double[] onset, out double envelopeRate, out double zeroLagEnergy))
         {
             return (120.0, 0.0, 0.0);
         }
 
-        // Compute ~10ms hop RMS energy envelope (~100 Hz envelope sampling rate).
-        int hopSize = Math.Max(1, sampleRate / 100);
-        int windowSize = hopSize * 2;
-        int frameCount = Math.Max(0, (monoSamples.Length - windowSize) / hopSize);
-        if (frameCount < 32)
-        {
-            return (120.0, 0.0, 0.0);
-        }
-
-        double envelopeRate = (double)sampleRate / hopSize;
-        var logEnergy = new double[frameCount];
-        double totalRms = 0.0;
-
-        for (int frame = 0; frame < frameCount; frame++)
-        {
-            int start = frame * hopSize;
-            double sumSquares = 0.0;
-            for (int i = 0; i < windowSize; i++)
-            {
-                double sample = monoSamples[start + i];
-                sumSquares += sample * sample;
-            }
-
-            double rms = Math.Sqrt(sumSquares / windowSize);
-            totalRms += rms;
-            logEnergy[frame] = Math.Log(1.0 + 1000.0 * rms);
-        }
-
-        // Near-silent audio fallback to a clean default tempo.
-        if (totalRms / frameCount < 1e-4)
-        {
-            return (120.0, 0.0, 0.0);
-        }
-
-        // Half-wave rectified first-difference onset strength envelope.
-        var onset = new double[frameCount];
-        double onsetMean = 0.0;
-        for (int i = 1; i < frameCount; i++)
-        {
-            double diff = logEnergy[i] - logEnergy[i - 1];
-            onset[i] = diff > 0.0 ? diff : 0.0;
-            onsetMean += onset[i];
-        }
-
-        onsetMean /= frameCount;
-        double zeroLagEnergy = 0.0;
-        for (int i = 0; i < frameCount; i++)
-        {
-            double centered = Math.Max(0.0, onset[i] - onsetMean * 0.5);
-            onset[i] = centered;
-            zeroLagEnergy += centered * centered;
-        }
-
-        if (zeroLagEnergy <= 1e-9)
-        {
-            return (120.0, 0.0, 0.0);
-        }
-
+        int frameCount = onset.Length;
         int minLag = Math.Max(1, (int)Math.Floor(envelopeRate * 60.0 / MaxSearchBpm));
         int maxLag = Math.Min(frameCount / 2, (int)Math.Ceiling(envelopeRate * 60.0 / MinSearchBpm));
         if (maxLag <= minLag)
@@ -476,7 +770,108 @@ public static class BpmDetectorMath
         }
 
         double detectedBpm = Math.Clamp(60.0 * envelopeRate / refinedLag, 30.0, 300.0);
-        double beatPeriodFrames = envelopeRate * 60.0 / detectedBpm;
+        double beatOffsetSeconds = EstimateBestPhaseOffsetSeconds(onset, envelopeRate, detectedBpm);
+        double confidence = Math.Clamp(rawCorr[bestLag], 0.0, 1.0);
+        return (detectedBpm, beatOffsetSeconds, confidence);
+    }
+
+    /// <summary>
+    /// Estimates the optimal beat phase offset [0, beatDuration) in seconds for a caller-supplied BPM,
+    /// allowing manual BPM overrides to remain aligned after changing Audio Start.
+    /// </summary>
+    public static double EstimateBeatOffsetForKnownBpm(
+        ReadOnlySpan<float> monoSamples,
+        int sampleRate,
+        double knownBpm)
+    {
+        if (!double.IsFinite(knownBpm) || knownBpm < 30.0 || knownBpm > 300.0)
+        {
+            return 0.0;
+        }
+
+        if (!TryBuildOnsetEnvelope(monoSamples, sampleRate, out double[] onset, out double envelopeRate, out _))
+        {
+            return 0.0;
+        }
+
+        return EstimateBestPhaseOffsetSeconds(onset, envelopeRate, knownBpm);
+    }
+
+    private static bool TryBuildOnsetEnvelope(
+        ReadOnlySpan<float> monoSamples,
+        int sampleRate,
+        out double[] onset,
+        out double envelopeRate,
+        out double zeroLagEnergy)
+    {
+        onset = [];
+        envelopeRate = 0.0;
+        zeroLagEnergy = 0.0;
+
+        if (sampleRate <= 0 || monoSamples.Length < sampleRate)
+        {
+            return false;
+        }
+
+        // Compute ~10ms hop RMS energy envelope (~100 Hz envelope sampling rate).
+        int hopSize = Math.Max(1, sampleRate / 100);
+        int windowSize = hopSize * 2;
+        int frameCount = Math.Max(0, (monoSamples.Length - windowSize) / hopSize);
+        if (frameCount < 32)
+        {
+            return false;
+        }
+
+        envelopeRate = (double)sampleRate / hopSize;
+        var logEnergy = new double[frameCount];
+        double totalRms = 0.0;
+
+        for (int frame = 0; frame < frameCount; frame++)
+        {
+            int start = frame * hopSize;
+            double sumSquares = 0.0;
+            for (int i = 0; i < windowSize; i++)
+            {
+                double sample = monoSamples[start + i];
+                sumSquares += sample * sample;
+            }
+
+            double rms = Math.Sqrt(sumSquares / windowSize);
+            totalRms += rms;
+            logEnergy[frame] = Math.Log(1.0 + 1000.0 * rms);
+        }
+
+        // Near-silent audio fallback to a clean default tempo.
+        if (totalRms / frameCount < 1e-4)
+        {
+            return false;
+        }
+
+        // Half-wave rectified first-difference onset strength envelope.
+        onset = new double[frameCount];
+        double onsetMean = 0.0;
+        for (int i = 1; i < frameCount; i++)
+        {
+            double diff = logEnergy[i] - logEnergy[i - 1];
+            onset[i] = diff > 0.0 ? diff : 0.0;
+            onsetMean += onset[i];
+        }
+
+        onsetMean /= frameCount;
+        for (int i = 0; i < frameCount; i++)
+        {
+            double centered = Math.Max(0.0, onset[i] - onsetMean * 0.5);
+            onset[i] = centered;
+            zeroLagEnergy += centered * centered;
+        }
+
+        return zeroLagEnergy > 1e-9;
+    }
+
+    private static double EstimateBestPhaseOffsetSeconds(double[] onset, double envelopeRate, double bpm)
+    {
+        int frameCount = onset.Length;
+        double beatPeriodFrames = envelopeRate * 60.0 / bpm;
 
         // Estimate beat phase offset [0, beatDuration) maximizing onset alignment on the beat grid.
         int phaseSteps = Math.Max(1, (int)Math.Round(beatPeriodFrames));
@@ -508,8 +903,90 @@ public static class BpmDetectorMath
             }
         }
 
-        double beatOffsetSeconds = bestPhase / envelopeRate;
-        double confidence = Math.Clamp(rawCorr[bestLag], 0.0, 1.0);
-        return (detectedBpm, beatOffsetSeconds, confidence);
+        return bestPhase / envelopeRate;
+    }
+}
+
+/// <summary>
+/// Streaming O(bucketCount)-memory amplitude envelope accumulator for visual waveform rendering.
+/// Computes normalized peak and RMS levels across evenly spaced time buckets without retaining raw PCM.
+/// </summary>
+public sealed class WaveformEnvelopeAccumulator
+{
+    private readonly int _bucketCount;
+    private readonly double _samplesPerBucket;
+    private readonly double[] _peaks;
+    private readonly double[] _sumSquares;
+    private readonly long[] _counts;
+    private long _processedSamples;
+
+    public WaveformEnvelopeAccumulator(int bucketCount, long expectedTotalSamples)
+    {
+        if (bucketCount < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(bucketCount), "Bucket count must be positive.");
+        }
+
+        _bucketCount = bucketCount;
+        _samplesPerBucket = Math.Max(1.0, (double)Math.Max(1L, expectedTotalSamples) / bucketCount);
+        _peaks = new double[bucketCount];
+        _sumSquares = new double[bucketCount];
+        _counts = new long[bucketCount];
+    }
+
+    /// <summary>
+    /// Feeds a chunk of mono float32 PCM samples into the streaming waveform buckets.
+    /// </summary>
+    public void AppendSamples(ReadOnlySpan<float> samples)
+    {
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float raw = samples[i];
+            double abs = float.IsFinite(raw) ? Math.Min(1.0, Math.Abs((double)raw)) : 0.0;
+            int bucket = (int)Math.Min(_bucketCount - 1, _processedSamples / _samplesPerBucket);
+
+            if (abs > _peaks[bucket])
+            {
+                _peaks[bucket] = abs;
+            }
+
+            _sumSquares[bucket] += abs * abs;
+            _counts[bucket]++;
+            _processedSamples++;
+        }
+    }
+
+    /// <summary>
+    /// Finalizes and normalizes peak and RMS arrays to [0.0, 1.0].
+    /// </summary>
+    public AudioWaveformData Build(double audioDurationSeconds)
+    {
+        var normalizedPeaks = new double[_bucketCount];
+        var normalizedRms = new double[_bucketCount];
+
+        double maxPeak = 0.0;
+        for (int i = 0; i < _bucketCount; i++)
+        {
+            if (_peaks[i] > maxPeak)
+            {
+                maxPeak = _peaks[i];
+            }
+        }
+
+        double scale = maxPeak > 1e-6 ? 1.0 / maxPeak : 0.0;
+        for (int i = 0; i < _bucketCount; i++)
+        {
+            double peak = Math.Clamp(_peaks[i] * scale, 0.0, 1.0);
+            double rmsRaw = _counts[i] > 0 ? Math.Sqrt(_sumSquares[i] / _counts[i]) : 0.0;
+            double rms = Math.Clamp(rmsRaw * scale, 0.0, peak);
+
+            normalizedPeaks[i] = Math.Round(peak, 4);
+            normalizedRms[i] = Math.Round(rms, 4);
+        }
+
+        return new AudioWaveformData(
+            AudioDurationSeconds: Math.Round(Math.Max(0.0, audioDurationSeconds), 3),
+            NormalizedPeaks: normalizedPeaks,
+            NormalizedRms: normalizedRms);
     }
 }
