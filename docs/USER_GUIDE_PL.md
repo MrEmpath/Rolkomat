@@ -180,8 +180,8 @@ Po zaakceptowaniu montażu kliknij **`Export to VEGAS Pro 19`**. Domyślny katal
 
 | Format | Rozszerzenie | Najlepszy do… | Obsługa zdjęć (`.jpg`/`.png`/`.bmp`) | Wyciszone audio oryginału (`A1`) + muzyka (`A2`) | Polskie znaki w ścieżkach | Jak otworzyć w VEGAS Pro 19? |
 |---|---|---|---|---|---|---|
-| **FCP7 / Premiere XML (`xmeml` v4)** *(domyślny)* | `.xml` | Uniwersalny, najpełniejszy eksport bez Pythona | **Tak** | **Tak** (`A1` wyciszone, `A2` aktywne) | **Tak** (kodowanie RFC-3986 UTF-8) | `File -> Import -> Premiere/After Effects (*.prproj, *.xml)...` |
-| **VEGAS Pro Text EDL** | `.txt` | Natywny 30-kolumnowy format VEGAS Pro | **Tak** | **Tak** (`SustainGain=0.000000` dla `A1`) | **Tak** (natywne UTF-8) | `File -> Open...` (wybierz plik `.txt`) |
+| **VEGAS Pro Text EDL** *(domyślny)* | `.txt` | Natywny 30-kolumnowy format VEGAS Pro (bezpośrednie ścieżki dyskowe i pełna długość uchwytów klipu) | **Tak** | **Tak** (`SustainGain=0.000000` dla `A1`) | **Tak** (natywne UTF-8) | `File -> Open...` (wybierz plik `.txt`) |
+| **FCP7 / Premiere XML (`xmeml` v4)** | `.xml` | Uniwersalny eksport NLE bez Pythona | **Tak** | **Tak** (`A1` wyciszone, `A2` aktywne) | **Tak** (kodowanie RFC-3986 UTF-8) | `File -> Import -> Premiere/After Effects (*.prproj, *.xml)...` |
 | **AAF (przez `pyaaf2`)** | `.aaf` | Profesjonalna wymiana między NLE (tylko linki zewnętrzne — bez kopiowania 4K) | **Tak** | **Tak** (z notą o kompatybilności `.mp3`) | **Tak** (`file:///...`) | `File -> Import -> AAF...` |
 | **CMX 3600 EDL** | `.edl` | Klasyczna prosta lista cięć wideo | **Ograniczona** *(ostrzeżenie)* | **Ograniczona** *(ostrzeżenie)* | **Ograniczona** *(zalecane ASCII)* | `File -> Open...` lub import EDL |
 

@@ -13,7 +13,7 @@ public enum ExportFormat
     Edl = 0,
 
     /// <summary>
-    /// Final Cut Pro 7 / Premiere XML interchange format (.xml, xmeml v4). Recommended universal format
+    /// Final Cut Pro 7 / Premiere XML interchange format (.xml, xmeml v4). Universal NLE format
     /// supporting cuts, still images, muted linked clip audio tracks, .mp3 music, and UTF-8 Polish paths.
     /// </summary>
     Xml = 1,
@@ -24,8 +24,8 @@ public enum ExportFormat
     Aaf = 2,
 
     /// <summary>
-    /// Native VEGAS Pro 30-column Text EDL (.txt, opened directly via File -> Open in VEGAS Pro 19).
-    /// Natively supports Polish Windows paths, still images, muted audio gain (SustainGain=0), and .mp3 tracks.
+    /// Native VEGAS Pro 30-column Text EDL (.txt, default recommended format opened directly via File -> Open in VEGAS Pro 19).
+    /// Natively supports full Windows paths with Polish diacritics, still images, muted audio gain (SustainGain=0), and .mp3 tracks.
     /// </summary>
     VegasTextEdl = 3
 }
@@ -37,17 +37,17 @@ public static class ExportFormatCatalog
 {
     public static string GetFileExtension(ExportFormat format) => format switch
     {
-        ExportFormat.Xml => ".xml",
         ExportFormat.VegasTextEdl => ".txt",
+        ExportFormat.Xml => ".xml",
         ExportFormat.Edl => ".edl",
         ExportFormat.Aaf => ".aaf",
-        _ => ".xml"
+        _ => ".txt"
     };
 
     public static string GetDisplayName(ExportFormat format) => format switch
     {
-        ExportFormat.Xml => "FCP7 / Premiere XML (.xml) — Recommended",
-        ExportFormat.VegasTextEdl => "VEGAS Pro Text EDL (.txt) — Native Open",
+        ExportFormat.VegasTextEdl => "VEGAS Pro Text EDL (.txt) — Recommended",
+        ExportFormat.Xml => "FCP7 / Premiere XML (.xml)",
         ExportFormat.Edl => "CMX 3600 EDL (.edl) — Basic Cuts",
         ExportFormat.Aaf => "AAF (.aaf via local pyaaf2)",
         _ => format.ToString()

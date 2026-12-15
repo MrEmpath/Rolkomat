@@ -180,8 +180,8 @@ Click **`Export to VEGAS Pro 19`** when your rough cut is ready. Exports default
 
 | Format | Extension | Best For | Still Images (`.jpg`/`.png`/`.bmp`) | Muted Clip Audio (`A1`) + Music (`A2`) | Non-ASCII / Polish Paths | How to Open in VEGAS Pro 19 |
 |---|---|---|---|---|---|---|
-| **FCP7 / Premiere XML (`xmeml` v4)** *(default)* | `.xml` | Most complete pure-C# export (no Python needed) | **Yes** | **Yes** (`A1` muted, `A2` active) | **Yes** (RFC-3986 UTF-8 URIs) | `File -> Import -> Premiere/After Effects (*.prproj, *.xml)...` |
-| **VEGAS Pro Text EDL** | `.txt` | Native 30-column VEGAS Pro text format | **Yes** | **Yes** (`SustainGain=0.000000` on `A1`) | **Yes** (native UTF-8) | `File -> Open...` (select `.txt`) |
+| **VEGAS Pro Text EDL** *(default)* | `.txt` | Native 30-column VEGAS Pro text format (direct Windows disk paths and full clip handle lengths) | **Yes** | **Yes** (`SustainGain=0.000000` on `A1`) | **Yes** (native UTF-8) | `File -> Open...` (select `.txt`) |
+| **FCP7 / Premiere XML (`xmeml` v4)** | `.xml` | Universal pure-C# NLE export (no Python needed) | **Yes** | **Yes** (`A1` muted, `A2` active) | **Yes** (RFC-3986 UTF-8 URIs) | `File -> Import -> Premiere/After Effects (*.prproj, *.xml)...` |
 | **AAF (via `pyaaf2`)** | `.aaf` | Pro NLE interchange (external-link only — never copies 4K files) | **Yes** | **Yes** (with `.mp3` compatibility note) | **Yes** (`file:///...`) | `File -> Import -> AAF...` |
 | **CMX 3600 EDL** | `.edl` | Classic simple video cut list | **Limited** *(advisory shown)* | **Limited** *(advisory shown)* | **Limited** *(ASCII recommended)* | `File -> Open...` or EDL import |
 

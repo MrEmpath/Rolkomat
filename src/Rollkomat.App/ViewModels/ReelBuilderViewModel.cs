@@ -171,8 +171,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
         AvailableExportFormats =
         [
-            new ExportFormatOption(ExportFormat.Xml, ExportFormatCatalog.GetDisplayName(ExportFormat.Xml)),
             new ExportFormatOption(ExportFormat.VegasTextEdl, ExportFormatCatalog.GetDisplayName(ExportFormat.VegasTextEdl)),
+            new ExportFormatOption(ExportFormat.Xml, ExportFormatCatalog.GetDisplayName(ExportFormat.Xml)),
             new ExportFormatOption(ExportFormat.Edl, ExportFormatCatalog.GetDisplayName(ExportFormat.Edl)),
             new ExportFormatOption(ExportFormat.Aaf, ExportFormatCatalog.GetDisplayName(ExportFormat.Aaf))
         ];

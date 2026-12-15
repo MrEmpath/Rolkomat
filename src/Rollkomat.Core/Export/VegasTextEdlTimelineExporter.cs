@@ -75,9 +75,11 @@ public sealed class VegasTextEdlTimelineExporter
         {
             double startMs = slot.TimelineStartSeconds * 1000.0;
             double lengthMs = slot.EventDurationSeconds * 1000.0;
-            double streamStartMs = slot.OriginalSlot.AssetKind == WorkspaceAssetKind.StillImage
-                ? 0.0
-                : slot.SourceInSeconds * 1000.0;
+            bool isStill = slot.OriginalSlot.AssetKind == WorkspaceAssetKind.StillImage;
+            double streamStartMs = isStill ? 0.0 : slot.SourceInSeconds * 1000.0;
+            double streamLengthMs = isStill
+                ? lengthMs
+                : ComputeStreamLengthMs(slot.SourceTotalDurationSeconds, streamStartMs, lengthMs);
 
             AppendEventRow(
                 sb,
@@ -88,10 +90,8 @@ public sealed class VegasTextEdlTimelineExporter
                 mediaType: "VIDEO",
                 filePath: slot.OriginalSlot.AssetFilePath,
                 streamStartMs: streamStartMs,
-                streamLengthMs: lengthMs,
-                sustainGain: 1.0,
-                firstChannel: 0,
-                channels: 0);
+                streamLengthMs: streamLengthMs,
+                sustainGain: 1.0);
         }
 
         // Track 1: Linked Original Clip Audio (A1 — muted via SustainGain=0.0 when requested, never stripped)
@@ -107,6 +107,7 @@ public sealed class VegasTextEdlTimelineExporter
             double startMs = slot.TimelineStartSeconds * 1000.0;
             double lengthMs = slot.EventDurationSeconds * 1000.0;
             double streamStartMs = slot.SourceInSeconds * 1000.0;
+            double streamLengthMs = ComputeStreamLengthMs(slot.SourceTotalDurationSeconds, streamStartMs, lengthMs);
 
             AppendEventRow(
                 sb,
@@ -117,10 +118,8 @@ public sealed class VegasTextEdlTimelineExporter
                 mediaType: "AUDIO",
                 filePath: slot.OriginalSlot.AssetFilePath,
                 streamStartMs: streamStartMs,
-                streamLengthMs: lengthMs,
-                sustainGain: clipAudioGain,
-                firstChannel: 0,
-                channels: Math.Clamp(slot.AudioChannels, 1, 2));
+                streamLengthMs: streamLengthMs,
+                sustainGain: clipAudioGain);
         }
 
         // Track 2 (or Track 1 if no video clips had audio): Active .mp3 Music Soundtrack (A2)
@@ -130,6 +129,7 @@ public sealed class VegasTextEdlTimelineExporter
             musicTrackIndex = exportedClipAudioCount > 0 ? 2 : 1;
             double musicStartMs = prepared.AudioStartOffsetSeconds * 1000.0;
             double musicLenMs = prepared.AudioPlayDurationSeconds * 1000.0;
+            double musicStreamLengthMs = ComputeStreamLengthMs(prepared.AudioTotalDurationSeconds, musicStartMs, musicLenMs);
 
             AppendEventRow(
                 sb,
@@ -140,15 +140,28 @@ public sealed class VegasTextEdlTimelineExporter
                 mediaType: "AUDIO",
                 filePath: prepared.AudioTrackPath,
                 streamStartMs: musicStartMs,
-                streamLengthMs: musicLenMs,
-                sustainGain: 1.0,
-                firstChannel: 0,
-                channels: Math.Clamp(prepared.AudioTrackChannels, 1, 2));
+                streamLengthMs: musicStreamLengthMs,
+                sustainGain: 1.0);
 
             includedMusic = true;
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Native VEGAS Pro 19 Text EDL sets StreamLength to the remaining source duration from StreamStart to EOF
+    /// (allowing timeline handles to extend cleanly inside VEGAS), falling back to the event length if unknown.
+    /// </summary>
+    private static double ComputeStreamLengthMs(double totalSourceSeconds, double streamStartMs, double eventLengthMs)
+    {
+        if (!double.IsFinite(totalSourceSeconds) || totalSourceSeconds <= 0.0)
+        {
+            return eventLengthMs;
+        }
+
+        double remainingMs = (totalSourceSeconds * 1000.0) - Math.Max(0.0, streamStartMs);
+        return Math.Max(eventLengthMs, remainingMs);
     }
 
     private static void AppendEventRow(
@@ -161,15 +174,15 @@ public sealed class VegasTextEdlTimelineExporter
         string filePath,
         double streamStartMs,
         double streamLengthMs,
-        double sustainGain,
-        int firstChannel,
-        int channels)
+        double sustainGain)
     {
         string escapedPath = Path.GetFullPath(filePath.Trim()).Replace("\"", "\"\"");
 
+        // Column values match native VEGAS Pro 19 EDL Text export:
+        // OnRuler=FALSE, CurveIn/CurveOut/CurveInR/CurveOutR=1, and FirstChannel/Channels=0; 0 (default stream channels).
         sb.AppendLine(string.Format(
             CultureInfo.InvariantCulture,
-            "{0}; {1}; {2:0.0000}; {3:0.0000}; 1.000000; FALSE; FALSE; 0; FALSE; TRUE; {4}; \"{5}\"; 0; {6:0.0000}; {7:0.0000}; 0.0000; 0.0000; {8:0.000000}; 4; 0.000000; 4; 0.000000; 0; -1; 4; 4; 0.000000; FALSE; {9}; {10}",
+            "{0}; {1}; {2:0.0000}; {3:0.0000}; 1.000000; FALSE; FALSE; 0; FALSE; FALSE; {4}; \"{5}\"; 0; {6:0.0000}; {7:0.0000}; 0.0000; 0.0000; {8:0.000000}; 1; 0.000000; 1; 0.000000; 0; -1; 1; 1; 0.000000; FALSE; 0; 0",
             id,
             trackIndex,
             Math.Max(0.0, startTimeMs),
@@ -178,8 +191,6 @@ public sealed class VegasTextEdlTimelineExporter
             escapedPath,
             Math.Max(0.0, streamStartMs),
             Math.Max(1.0, streamLengthMs),
-            Math.Clamp(sustainGain, 0.0, 1.0),
-            firstChannel,
-            channels));
+            Math.Clamp(sustainGain, 0.0, 1.0)));
     }
 }
