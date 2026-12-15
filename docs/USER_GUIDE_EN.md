@@ -98,6 +98,7 @@ Module 1 inspects your raw video files and creates a reusable "editor's log" (**
    - If any clip already has a `.rollkomat.json` sidecar, Rollkomat prompts you with **Skip Existing**, **Overwrite All**, or **Cancel**.
    - For each clip, `ffprobe` reads technical metadata and `ffmpeg` extracts temporary downscaled JPEG frames (max width **1024 px**) into `%TEMP%\Rollkomat\scan-<guid>`. Temporary frames are always deleted automatically after each clip finishes.
    - Each frame is analyzed by the Vision model, followed by a lightweight clip-level summary call.
+   - Directly below the progress bar (in both Module 1 and Module 2), a live **AI Metrics** strip updates after every AI request with running average generation speed (`Avg tok/s`), last-request speed, input/output/total token counts (plus `Thinking` tokens when reported by reasoning models), and logs a final `[METRICS]` summary when the run completes.
    - You can safely stop scanning at any time using **`Cancel Scan`**.
 
 ### What Gets Saved? (Sidecar `<clip>.rollkomat.json`)

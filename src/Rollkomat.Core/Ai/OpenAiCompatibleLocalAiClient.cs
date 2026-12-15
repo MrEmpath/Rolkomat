@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -419,7 +420,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     }
 
     /// <inheritdoc />
-    public async Task<string> AnalyzeFrameRawAsync(
+    public async Task<LocalAiTextCompletion> AnalyzeFrameWithMetadataAsync(
         LocalAiUserSettings settings,
         string systemPrompt,
         string userMessage,
@@ -469,7 +470,27 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             }
         };
 
-        return await SendChatCompletionAsync(settings, payload, cancellationToken);
+        return await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<string> AnalyzeFrameRawAsync(
+        LocalAiUserSettings settings,
+        string systemPrompt,
+        string userMessage,
+        byte[] jpegImageBytes,
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
+    {
+        LocalAiTextCompletion completion = await AnalyzeFrameWithMetadataAsync(
+            settings,
+            systemPrompt,
+            userMessage,
+            jpegImageBytes,
+            cancellationToken,
+            modelIdOverride);
+
+        return completion.Content;
     }
 
     /// <inheritdoc />
@@ -744,6 +765,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         ApplyOptionalBearerToken(request, settings.ApiBearerToken);
         ApplyProviderHeaders(request, endpoint);
 
+        var stopwatch = Stopwatch.StartNew();
         HttpResponseMessage response;
         try
         {
@@ -760,6 +782,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         using (response)
         {
             string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            stopwatch.Stop();
 
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
@@ -774,7 +797,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
                     $"AI server '{endpoint.Host}' returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
             }
 
-            return ExtractAssistantCompletion(responseBody);
+            return ExtractAssistantCompletion(responseBody, stopwatch.Elapsed.TotalSeconds);
         }
     }
 
@@ -1102,9 +1125,11 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         }
     }
 
-    private static LocalAiTextCompletion ExtractAssistantCompletion(string responseBody)
+    private static LocalAiTextCompletion ExtractAssistantCompletion(string responseBody, double elapsedSeconds)
     {
         using JsonDocument doc = JsonDocument.Parse(responseBody);
+        AiRequestTelemetry telemetry = ExtractUsageTelemetry(doc.RootElement, elapsedSeconds);
+
         if (!doc.RootElement.TryGetProperty("choices", out JsonElement choices) ||
             choices.ValueKind != JsonValueKind.Array ||
             choices.GetArrayLength() == 0)
@@ -1123,7 +1148,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
 
         if (content.ValueKind == JsonValueKind.String)
         {
-            return new LocalAiTextCompletion(content.GetString() ?? string.Empty, finishReason);
+            return new LocalAiTextCompletion(content.GetString() ?? string.Empty, finishReason, telemetry);
         }
 
         // Some OpenAI-compatible servers return structured content arrays of text parts.
@@ -1138,10 +1163,51 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
                 }
             }
 
-            return new LocalAiTextCompletion(builder.ToString().Trim(), finishReason);
+            return new LocalAiTextCompletion(builder.ToString().Trim(), finishReason, telemetry);
         }
 
         throw new InvalidOperationException("Local AI response 'message.content' has an unsupported format.");
+    }
+
+    private static AiRequestTelemetry ExtractUsageTelemetry(JsonElement root, double elapsedSeconds)
+    {
+        double safeElapsed = double.IsFinite(elapsedSeconds) && elapsedSeconds >= 0.0 ? elapsedSeconds : 0.0;
+        if (!root.TryGetProperty("usage", out JsonElement usage) || usage.ValueKind != JsonValueKind.Object)
+        {
+            return new AiRequestTelemetry(safeElapsed, null, null, null, null);
+        }
+
+        int? promptTokens = ReadIntProperty(usage, "prompt_tokens") ?? ReadIntProperty(usage, "input_tokens");
+        int? completionTokens = ReadIntProperty(usage, "completion_tokens") ?? ReadIntProperty(usage, "output_tokens");
+        int? totalTokens = ReadIntProperty(usage, "total_tokens");
+
+        int? reasoningTokens = ReadIntProperty(usage, "reasoning_tokens") ?? ReadIntProperty(usage, "thoughts_token_count");
+        if (!reasoningTokens.HasValue &&
+            usage.TryGetProperty("completion_tokens_details", out JsonElement details) &&
+            details.ValueKind == JsonValueKind.Object)
+        {
+            reasoningTokens = ReadIntProperty(details, "reasoning_tokens");
+        }
+
+        if (!totalTokens.HasValue && (promptTokens.HasValue || completionTokens.HasValue))
+        {
+            totalTokens = (promptTokens ?? 0) + (completionTokens ?? 0);
+        }
+
+        return new AiRequestTelemetry(safeElapsed, promptTokens, completionTokens, totalTokens, reasoningTokens);
+    }
+
+    private static int? ReadIntProperty(JsonElement obj, string propertyName)
+    {
+        if (obj.TryGetProperty(propertyName, out JsonElement prop) &&
+            prop.ValueKind == JsonValueKind.Number &&
+            prop.TryGetInt32(out int value) &&
+            value >= 0)
+        {
+            return value;
+        }
+
+        return null;
     }
 
     private static string Truncate(string? value, int maxLength)

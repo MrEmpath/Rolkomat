@@ -81,6 +81,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isScanning;
     private double _scanProgressPercent;
     private string _scanStatusText = "Select a folder with video clips, enter your prompt, and click 'Start Scan'.";
+    private string _scanTelemetryText = "AI Metrics: ready (live generation speed & token usage appear after the first frame).";
     private AppTheme _selectedTheme = AppThemeCatalog.DefaultTheme;
 
     public MainWindowViewModel(
@@ -554,6 +555,12 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         get => _scanStatusText;
         private set => SetProperty(ref _scanStatusText, value);
+    }
+
+    public string ScanTelemetryText
+    {
+        get => _scanTelemetryText;
+        private set => SetProperty(ref _scanTelemetryText, value);
     }
 
     public ICommand BrowseScanFolderCommand { get; }
@@ -1200,6 +1207,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         _scanCts?.Dispose();
         _scanCts = new CancellationTokenSource();
+        ScanTelemetryText = "AI Metrics: waiting for first AI request...";
         IsScanning = true;
 
         AppendScanLog(
@@ -1223,6 +1231,12 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
                 ? $"Scan cancelled. Processed: {summary.ProcessedCount}, Skipped: {summary.SkippedCount}, Failed: {summary.FailedCount}."
                 : $"Scan finished. Processed: {summary.ProcessedCount}, Skipped: {summary.SkippedCount}, Failed: {summary.FailedCount} (out of {summary.TotalDiscovered}).";
 
+            if (summary.Telemetry is { RequestCount: > 0 })
+            {
+                ScanTelemetryText = summary.Telemetry.FormatCompactDisplay();
+                AppendScanLog($"[METRICS] {ScanTelemetryText}");
+            }
+
             AppendScanLog($"[DONE] {ScanStatusText}");
         }
         finally
@@ -1245,7 +1259,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     private void HandleScanProgressUpdate(ScanProgressUpdate update)
     {
-        ScanStatusText = update.Message;
+        if (update.Telemetry is not null)
+        {
+            ScanTelemetryText = update.Telemetry.FormatCompactDisplay();
+        }
 
         if (update.TotalClips > 0)
         {
@@ -1257,8 +1274,12 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             ScanProgressPercent = Math.Round(totalFraction * 100.0, 1);
         }
 
-        string prefix = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[INFO]");
-        AppendScanLog($"{prefix} {update.Message}");
+        if (!string.IsNullOrWhiteSpace(update.Message))
+        {
+            ScanStatusText = update.Message;
+            string prefix = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[INFO]");
+            AppendScanLog($"{prefix} {update.Message}");
+        }
     }
 
     private void AppendScanLog(string line)

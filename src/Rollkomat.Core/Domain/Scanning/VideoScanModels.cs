@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
 
+using Rollkomat.Core.Ai;
+
 namespace Rollkomat.Core.Domain.Scanning;
 
 /// <summary>
@@ -85,7 +87,8 @@ public sealed record ScanProgressUpdate(
     int TotalFramesInClip,
     string Message,
     bool IsError = false,
-    bool IsWarning = false);
+    bool IsWarning = false,
+    AiTelemetrySnapshot? Telemetry = null);
 
 /// <summary>
 /// Final outcome summary returned once a Module 1 batch scan completes or is cancelled.
@@ -96,4 +99,5 @@ public sealed record ScanBatchSummary(
     int SkippedCount,
     int FailedCount,
     bool WasCancelled,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    AiTelemetrySnapshot? Telemetry = null);

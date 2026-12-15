@@ -160,7 +160,24 @@
                                      Minimum="0"
                                      Maximum="100"
                                      Height="10"
-                                     Margin="0,0,0,8" />
+                                     Margin="0,0,0,6" />
+
+                        <Border Background="{DynamicResource InputBgBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="8,4"
+                                Margin="0,0,0,6">
+                            <TextBox Text="{Binding ScanTelemetryText, Mode=OneWay}"
+                                     IsReadOnly="True"
+                                     TextWrapping="Wrap"
+                                     BorderThickness="0"
+                                     Background="Transparent"
+                                     Foreground="{DynamicResource TextSecondaryBrush}"
+                                     FontFamily="Consolas"
+                                     FontSize="11.5"
+                                     Padding="0" />
+                        </Border>
 
                         <TextBox Text="{Binding ScanStatusText, Mode=OneWay}"
                                  IsReadOnly="True"
@@ -651,12 +668,28 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- Progress & Copyable Status / Error Report -->
+                        <!-- Progress, Live AI Telemetry & Copyable Status / Error Report -->
                         <ProgressBar Value="{Binding OperationProgressPercent, Mode=OneWay}"
                                      Minimum="0"
                                      Maximum="100"
                                      Height="10"
                                      Margin="0,0,0,6" />
+                        <Border Background="{DynamicResource InputBgBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="8,4"
+                                Margin="0,0,0,6">
+                            <TextBox Text="{Binding AiTelemetryText, Mode=OneWay}"
+                                     IsReadOnly="True"
+                                     TextWrapping="Wrap"
+                                     BorderThickness="0"
+                                     Background="Transparent"
+                                     Foreground="{DynamicResource TextSecondaryBrush}"
+                                     FontFamily="Consolas"
+                                     FontSize="11.5"
+                                     Padding="0" />
+                        </Border>
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

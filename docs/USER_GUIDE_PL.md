@@ -98,6 +98,7 @@ Zadaniem Modułu 1 jest obejrzenie surowych nagrań i stworzenie dla każdego z 
    - Jeśli w folderze istnieją już pliki `.rollkomat.json`, program zatrzyma się i zapyta, co zrobić: **Skip Existing** (pomiń już przeskanowane), **Overwrite All** (przeskanuj i nadpisz wszystko) lub **Cancel**.
    - Dla każdego klipu `ffprobe` odczytuje metadane, a `ffmpeg` wypakowuje tymczasowe, pomniejszone klatki JPEG (maks. szerokość **1024 px**) do folderu tymczasowego `%TEMP%\Rollkomat\scan-<guid>`. Po zakończeniu klipu pliki tymczasowe są automatycznie usuwane.
    - Każdą klatkę ogląda model Vision, a na końcu generowane jest podsumowanie całego klipu.
+   - Bezpośrednio pod paskiem postępu (zarówno w Module 1, jak i w Module 2) widoczny jest pasek **AI Metrics** aktualizowany na żywo po każdym zapytaniu — pokazuje średnią prędkość generacji (`Avg tok/s`), prędkość ostatniego zapytania oraz zużycie tokenów (`In` / `Out` / `Total` i `Thinking`, gdy model zwraca tokeny rozumowania), a na koniec operacji zapisuje podsumowanie `[METRICS]` w logu aktywności.
    - Możesz w dowolnym momencie bezpiecznie przerwać proces przyciskiem **`Cancel Scan`**.
 
 ### Co powstaje po skanowaniu? (Plik sidecar `<klip>.rollkomat.json`)

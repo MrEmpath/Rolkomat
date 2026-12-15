@@ -94,6 +94,7 @@ public sealed class VideoScannerOrchestrator
         int failedCount = 0;
         bool wasCancelled = false;
         var errors = new List<string>();
+        var telemetryAccumulator = new AiTelemetryAccumulator();
         int totalClips = clips.Count;
 
         bool hasClipToAnalyze = clips.Any(c =>
@@ -256,7 +257,17 @@ public sealed class VideoScannerOrchestrator
                         request.UserPrompt,
                         runtimeAiSettings,
                         activeModelId,
+                        telemetryAccumulator,
                         cancellationToken);
+
+                    progress?.Report(new ScanProgressUpdate(
+                        CurrentClipIndex: clipIndex + 1,
+                        TotalClips: totalClips,
+                        CurrentClipName: clipName,
+                        CurrentFrameIndex: frameIdx + 1,
+                        TotalFramesInClip: sampledFrames.Count,
+                        Message: string.Empty,
+                        Telemetry: telemetryAccumulator.GetSnapshot()));
 
                     analyzedFrames.Add(new FrameAnalysisEntry(
                         FrameNumber: frame.FrameNumber,
@@ -283,6 +294,7 @@ public sealed class VideoScannerOrchestrator
                     analyzedFrames,
                     runtimeAiSettings,
                     activeModelId,
+                    telemetryAccumulator,
                     cancellationToken);
 
                 var sidecar = new ClipSidecarDocument(
@@ -306,7 +318,8 @@ public sealed class VideoScannerOrchestrator
                     CurrentClipName: clipName,
                     CurrentFrameIndex: sampledFrames.Count,
                     TotalFramesInClip: sampledFrames.Count,
-                    Message: $"Completed '{clipName}' ({metadata.Codec}, {analyzedFrames.Count} frames) -> {Path.GetFileName(clip.SidecarFilePath)}"));
+                    Message: $"Completed '{clipName}' ({metadata.Codec}, {analyzedFrames.Count} frames) -> {Path.GetFileName(clip.SidecarFilePath)}",
+                    Telemetry: telemetryAccumulator.GetSnapshot()));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -366,7 +379,8 @@ public sealed class VideoScannerOrchestrator
             SkippedCount: skippedCount,
             FailedCount: failedCount,
             WasCancelled: wasCancelled,
-            Errors: errors);
+            Errors: errors,
+            Telemetry: telemetryAccumulator.GetSnapshot());
     }
 
     private async Task<FrameAnalysisRawResult> AnalyzeFrameWithSingleRetryAsync(
@@ -376,6 +390,7 @@ public sealed class VideoScannerOrchestrator
         string userPrompt,
         LocalAiUserSettings aiSettings,
         string activeModelId,
+        AiTelemetryAccumulator telemetryAccumulator,
         CancellationToken cancellationToken)
     {
         byte[] imageBytes = await File.ReadAllBytesAsync(frame.ImageFilePath, cancellationToken);
@@ -387,13 +402,15 @@ public sealed class VideoScannerOrchestrator
             metadata,
             userPrompt);
 
-        string rawResponse = await _aiClient.AnalyzeFrameRawAsync(
+        LocalAiTextCompletion firstCompletion = await _aiClient.AnalyzeFrameWithMetadataAsync(
             aiSettings,
             frameSystemPrompt,
             initialUserMessage,
             imageBytes,
             cancellationToken,
             modelIdOverride: activeModelId);
+        telemetryAccumulator.Record(firstCompletion.Telemetry);
+        string rawResponse = firstCompletion.Content;
 
         if (AiResponseParser.TryParseFrameAnalysis(rawResponse, out FrameAnalysisRawResult? firstAttempt, out string firstError) &&
             firstAttempt is not null)
@@ -408,13 +425,15 @@ public sealed class VideoScannerOrchestrator
             userPrompt,
             rawResponse);
 
-        string retryResponse = await _aiClient.AnalyzeFrameRawAsync(
+        LocalAiTextCompletion retryCompletion = await _aiClient.AnalyzeFrameWithMetadataAsync(
             aiSettings,
             frameSystemPrompt,
             repairMessage,
             imageBytes,
             cancellationToken,
             modelIdOverride: activeModelId);
+        telemetryAccumulator.Record(retryCompletion.Telemetry);
+        string retryResponse = retryCompletion.Content;
 
         if (AiResponseParser.TryParseFrameAnalysis(retryResponse, out FrameAnalysisRawResult? retryAttempt, out string retryError) &&
             retryAttempt is not null)
@@ -433,6 +452,7 @@ public sealed class VideoScannerOrchestrator
         IReadOnlyList<FrameAnalysisEntry> analyzedFrames,
         LocalAiUserSettings aiSettings,
         string activeModelId,
+        AiTelemetryAccumulator telemetryAccumulator,
         CancellationToken cancellationToken)
     {
         try
@@ -443,14 +463,17 @@ public sealed class VideoScannerOrchestrator
                 userPrompt,
                 analyzedFrames);
 
-            string rawSummary = await _aiClient.CompleteTextRawAsync(
+            LocalAiTextCompletion summaryCompletion = await _aiClient.CompleteTextWithMetadataAsync(
                 aiSettings,
                 aiSettings.EffectiveClipSummaryPrompt,
                 summaryMessage,
+                temperature: 0.2,
                 cancellationToken,
-                modelIdOverride: activeModelId);
+                modelIdOverride: activeModelId,
+                seed: null);
+            telemetryAccumulator.Record(summaryCompletion.Telemetry);
 
-            if (AiResponseParser.TryParseClipSummary(rawSummary, out ClipSummaryRawResult? parsed, out _) &&
+            if (AiResponseParser.TryParseClipSummary(summaryCompletion.Content, out ClipSummaryRawResult? parsed, out _) &&
                 parsed is not null)
             {
                 return parsed;

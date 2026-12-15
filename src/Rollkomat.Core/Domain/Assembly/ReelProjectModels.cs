@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Rollkomat.Core.Ai;
 using Rollkomat.Core.Domain.Scanning;
 
 namespace Rollkomat.Core.Domain.Assembly;
@@ -200,7 +201,8 @@ public sealed record ReelAssemblyResult(
     IReadOnlyList<string> Warnings,
     int SeedUsed = 0,
     IReadOnlyList<AssemblyDefectRecord>? Defects = null,
-    string? DiagnosticReport = null);
+    string? DiagnosticReport = null,
+    AiTelemetrySnapshot? Telemetry = null);
 
 /// <summary>
 /// Real-time status/progress update emitted during Module 2 assembly or FFmpeg preview rendering.
@@ -209,4 +211,5 @@ public sealed record ReelOperationProgress(
     double Percent,
     string Message,
     bool IsWarning = false,
-    bool IsError = false);
+    bool IsError = false,
+    AiTelemetrySnapshot? Telemetry = null);

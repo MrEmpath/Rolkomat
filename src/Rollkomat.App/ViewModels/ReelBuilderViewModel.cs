@@ -137,6 +137,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private bool _autoRenderPreview;
     private double _operationProgressPercent;
     private string _statusText = "Drag & drop clips/images or add folders into the Workspace, configure BPM/prompt, and click 'Generate Reel'.";
+    private string _aiTelemetryText = "AI Metrics: ready (live generation speed & token usage appear after the first AI request).";
     private WorkspaceAssetItemViewModel? _selectedWorkspaceAsset;
     private TimelineSlotItemViewModel? _selectedTimelineSlot;
 
@@ -672,6 +673,12 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _statusText, value);
     }
 
+    public string AiTelemetryText
+    {
+        get => _aiTelemetryText;
+        private set => SetProperty(ref _aiTelemetryText, value);
+    }
+
     public WorkspaceAssetItemViewModel? SelectedWorkspaceAsset
     {
         get => _selectedWorkspaceAsset;
@@ -918,12 +925,17 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             .ToArray();
 
         BeginOperation();
+        AiTelemetryText = "AI Metrics: waiting for first AI request...";
         try
         {
             AppendLog($"[SCAN] Starting on-demand Module 1 analysis for {clipsToScan.Count} unanalyzed workspace clip(s) using model '{aiSettings.EffectiveModule1ModelId}'...");
             var progress = new Progress<ScanProgressUpdate>(update =>
             {
-                StatusText = update.Message;
+                if (update.Telemetry is not null)
+                {
+                    AiTelemetryText = update.Telemetry.FormatCompactDisplay();
+                }
+
                 if (update.TotalClips > 0)
                 {
                     double clipBase = (double)Math.Max(0, update.CurrentClipIndex - 1) / update.TotalClips;
@@ -933,8 +945,12 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                     OperationProgressPercent = Math.Round(Math.Clamp(clipBase + frameFrac / update.TotalClips, 0.0, 1.0) * 100.0, 1);
                 }
 
-                string tag = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[SCAN]");
-                AppendLog($"{tag} {update.Message}");
+                if (!string.IsNullOrWhiteSpace(update.Message))
+                {
+                    StatusText = update.Message;
+                    string tag = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[SCAN]");
+                    AppendLog($"{tag} {update.Message}");
+                }
             });
 
             ScanBatchSummary summary = await Task.Run(
@@ -955,6 +971,12 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
             NotifyWorkspaceChanged();
             OperationProgressPercent = summary.WasCancelled ? OperationProgressPercent : 100.0;
+            if (summary.Telemetry is { RequestCount: > 0 })
+            {
+                AiTelemetryText = summary.Telemetry.FormatCompactDisplay();
+                AppendLog($"[METRICS] {AiTelemetryText}");
+            }
+
             StatusText = summary.WasCancelled
                 ? $"On-demand analysis cancelled. Analyzed: {summary.ProcessedCount}, Failed: {summary.FailedCount}."
                 : $"On-demand analysis complete. Analyzed: {summary.ProcessedCount}/{summary.TotalDiscovered}, Failed: {summary.FailedCount}.";
@@ -1474,6 +1496,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         ReelAssemblyRequest finalRequest = request! with { AllowMustIncludeOverflow = allowOverflow };
 
         BeginOperation();
+        AiTelemetryText = "AI Metrics: waiting for first AI request...";
         _lastDiagnosticReport = null;
         bool shouldAutoRender = false;
         try
@@ -1483,10 +1506,22 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
             var progress = new Progress<ReelOperationProgress>(update =>
             {
-                OperationProgressPercent = update.Percent;
-                StatusText = update.Message;
-                string tag = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[AI]");
-                AppendLog($"{tag} {update.Message}");
+                if (update.Telemetry is not null)
+                {
+                    AiTelemetryText = update.Telemetry.FormatCompactDisplay();
+                }
+
+                if (update.Percent >= 0.0)
+                {
+                    OperationProgressPercent = update.Percent;
+                }
+
+                if (!string.IsNullOrWhiteSpace(update.Message))
+                {
+                    StatusText = update.Message;
+                    string tag = update.IsError ? "[ERROR]" : (update.IsWarning ? "[WARN]" : "[AI]");
+                    AppendLog($"{tag} {update.Message}");
+                }
             });
 
             ReelAssemblyResult result = await Task.Run(
@@ -1498,6 +1533,11 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                 CancellationToken.None);
 
             ApplyTimelineSlots(result.Slots);
+            if (result.Telemetry is { RequestCount: > 0 })
+            {
+                AiTelemetryText = result.Telemetry.FormatCompactDisplay();
+                AppendLog($"[METRICS] {AiTelemetryText}");
+            }
             LastUsedSeedText = result.SeedUsed > 0
                 ? result.SeedUsed.ToString(CultureInfo.InvariantCulture)
                 : "Auto";

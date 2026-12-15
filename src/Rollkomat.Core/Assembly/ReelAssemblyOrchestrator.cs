@@ -149,6 +149,7 @@ public sealed class ReelAssemblyOrchestrator
             $"Starting {ReelFormatCatalog.GetSelectionModeDisplayName(normalizedRequest.SelectionMode)} " +
             $"| Seed: {effectiveSeed} | {varietyPreset.Name} ({varietyPreset.FormatParameterSummary()})"));
 
+        var telemetryAccumulator = new AiTelemetryAccumulator();
         IReadOnlyList<TimelineSlot> assembledSlots = await AssembleIterativelyAsync(
             normalizedRequest,
             runtimeAiSettings,
@@ -161,9 +162,11 @@ public sealed class ReelAssemblyOrchestrator
             fps,
             defects,
             warnings,
+            telemetryAccumulator,
             progress,
             cancellationToken);
 
+        AiTelemetrySnapshot finalTelemetry = telemetryAccumulator.GetSnapshot();
         string? diagnosticReport = BuildDiagnosticReport(defects, lmStudioStatusNote: null);
         if (defects.Count > 0)
         {
@@ -172,7 +175,8 @@ public sealed class ReelAssemblyOrchestrator
 
         progress?.Report(new ReelOperationProgress(
             100.0,
-            $"Timeline ready: {assembledSlots.Count} slot(s) assembled (Seed: {effectiveSeed}, {varietyPreset.Name})."));
+            $"Timeline ready: {assembledSlots.Count} slot(s) assembled (Seed: {effectiveSeed}, {varietyPreset.Name}).",
+            Telemetry: finalTelemetry));
 
         return new ReelAssemblyResult(
             Slots: assembledSlots,
@@ -181,7 +185,8 @@ public sealed class ReelAssemblyOrchestrator
             Warnings: warnings,
             SeedUsed: effectiveSeed,
             Defects: defects,
-            DiagnosticReport: diagnosticReport);
+            DiagnosticReport: diagnosticReport,
+            Telemetry: finalTelemetry);
     }
 
     private static IReadOnlyList<LoadedWorkspaceAsset> ValidateAndFilterAssetsPreFlight(
@@ -375,12 +380,13 @@ public sealed class ReelAssemblyOrchestrator
         double fps,
         List<AssemblyDefectRecord> defects,
         List<string> warnings,
+        AiTelemetryAccumulator telemetryAccumulator,
         IProgress<ReelOperationProgress>? progress,
         CancellationToken cancellationToken)
     {
         var workingSlots = new List<TimelineSlot>();
         var excludedAssetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var llmState = new LlmFaultTracker();
+        var llmState = new LlmFaultTracker(telemetryAccumulator);
 
         if (request.RegenerateUnlockedOnly && request.ExistingSlots is not null)
         {
@@ -787,6 +793,8 @@ public sealed class ReelAssemblyOrchestrator
                 defaultBeats: blueprint.DurationBeats,
                 defaultSlotSeconds: blueprint.DurationSeconds,
                 includeMatchFlag: true,
+                llmState,
+                progress,
                 cancellationToken);
 
             if (suggestion is null)
@@ -928,6 +936,8 @@ public sealed class ReelAssemblyOrchestrator
                 defaultBeats: blueprint.DurationBeats,
                 defaultSlotSeconds: blueprint.DurationSeconds,
                 includeMatchFlag: false,
+                llmState,
+                progress,
                 cancellationToken);
 
             if (suggestion is null)
@@ -991,6 +1001,8 @@ public sealed class ReelAssemblyOrchestrator
         double defaultBeats,
         double defaultSlotSeconds,
         bool includeMatchFlag,
+        LlmFaultTracker llmState,
+        IProgress<ReelOperationProgress>? progress,
         CancellationToken cancellationToken)
     {
         string systemPrompt = aiSettings.EffectiveReelAssemblyPrompt;
@@ -1006,6 +1018,8 @@ public sealed class ReelAssemblyOrchestrator
                 cancellationToken,
                 modelIdOverride: activeModelId,
                 seed: callSeed);
+            AiTelemetrySnapshot snapshot = llmState.Telemetry.Record(firstCompletion.Telemetry);
+            progress?.Report(new ReelOperationProgress(-1.0, string.Empty, Telemetry: snapshot));
         }
         catch (LocalAiAuthenticationException)
         {
@@ -1055,6 +1069,8 @@ public sealed class ReelAssemblyOrchestrator
                 cancellationToken,
                 modelIdOverride: activeModelId,
                 seed: callSeed + 1);
+            AiTelemetrySnapshot retrySnapshot = llmState.Telemetry.Record(retryCompletion.Telemetry);
+            progress?.Report(new ReelOperationProgress(-1.0, string.Empty, Telemetry: retrySnapshot));
         }
         catch (LocalAiAuthenticationException)
         {
@@ -2039,6 +2055,13 @@ public sealed class ReelAssemblyOrchestrator
 
     private sealed class LlmFaultTracker
     {
+        public LlmFaultTracker(AiTelemetryAccumulator telemetry)
+        {
+            Telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
+        }
+
+        public AiTelemetryAccumulator Telemetry { get; }
+
         public int ConsecutiveFailures { get; private set; }
 
         public void RecordFailure() => ConsecutiveFailures++;

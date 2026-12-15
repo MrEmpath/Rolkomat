@@ -49,12 +49,13 @@ public sealed record ClipSummaryRawResult(
     IReadOnlyList<string> Tags);
 
 /// <summary>
-/// Raw text completion returned by the local LLM along with OpenAI-compatible finish_reason metadata
-/// so callers can detect token/context truncation (finish_reason == "length").
+/// Raw text completion returned by the AI model along with OpenAI-compatible finish_reason
+/// and optional latency/token usage telemetry.
 /// </summary>
 public sealed record LocalAiTextCompletion(
     string Content,
-    string? FinishReason)
+    string? FinishReason,
+    AiRequestTelemetry? Telemetry = null)
 {
     public bool WasTruncatedByLength =>
         string.Equals(FinishReason, "length", StringComparison.OrdinalIgnoreCase);
@@ -111,6 +112,17 @@ public interface ILocalAiClient
         string preferredModelId,
         IProgress<string>? statusProgress,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sends a single JPEG frame and returns both the raw assistant text response and per-request telemetry.
+    /// </summary>
+    Task<LocalAiTextCompletion> AnalyzeFrameWithMetadataAsync(
+        LocalAiUserSettings settings,
+        string systemPrompt,
+        string userMessage,
+        byte[] jpegImageBytes,
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null);
 
     /// <summary>
     /// Sends a single JPEG frame and returns the raw assistant text response (expected to contain strict JSON).
