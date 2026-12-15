@@ -14,8 +14,9 @@ namespace Rollkomat.Core.Export;
 /// </summary>
 public sealed class VegasTextEdlTimelineExporter
 {
-    // Emit UTF-8 BOM so VEGAS Pro 19 on Windows reliably decodes Polish diacritics in Windows paths.
-    private static readonly Encoding Utf8WithBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+    // Emit UTF-8 WITHOUT BOM: VEGAS Pro 19's Text EDL parser does not strip UTF-8 BOM bytes (EF BB BF),
+    // which otherwise corrupts column 1 into "ď»ż\"ID\"" and fails import with "Unable to parse line #1".
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     private const string HeaderRow =
         "\"ID\";\"Track\";\"StartTime\";\"Length\";\"PlayRate\";\"Locked\";\"Normalized\";\"StretchMethod\";" +
@@ -34,7 +35,7 @@ public sealed class VegasTextEdlTimelineExporter
         ArgumentNullException.ThrowIfNull(prepared);
 
         string content = BuildVegasTextEdl(prepared, out int exportedClipAudioCount, out bool includedMusic, out int musicTrackIndex);
-        await ExportTimecodeHelper.WriteTextAtomicallyAsync(outputFilePath, content, Utf8WithBom, cancellationToken);
+        await ExportTimecodeHelper.WriteTextAtomicallyAsync(outputFilePath, content, Utf8NoBom, cancellationToken);
 
         var warnings = new List<string>(prepared.PreExportWarnings);
         warnings.Add(
