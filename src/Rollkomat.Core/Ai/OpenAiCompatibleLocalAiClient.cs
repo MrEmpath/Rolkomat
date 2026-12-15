@@ -89,6 +89,98 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     }
 
     /// <inheritdoc />
+    public async Task<RemoteEndpointCheckResult> QueryRemoteModelsAsync(
+        string baseUrl,
+        string apiBearerToken,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return new RemoteEndpointCheckResult(
+                IsSuccess: false,
+                CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                Message: "Base URL is required.");
+        }
+
+        try
+        {
+            Uri endpoint = BuildEndpointUri(baseUrl, "models");
+            using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+            ApplyOptionalBearerToken(request, apiBearerToken);
+            ApplyProviderHeaders(request, endpoint);
+
+            using HttpResponseMessage response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+
+            string body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return new RemoteEndpointCheckResult(
+                    IsSuccess: false,
+                    CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                    Message: $"Auth error ({(int)response.StatusCode}). Check API Token.",
+                    StatusCode: (int)response.StatusCode);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return new RemoteEndpointCheckResult(
+                    IsSuccess: false,
+                    CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                    Message: $"HTTP {(int)response.StatusCode}: {Truncate(body, 160)}",
+                    StatusCode: (int)response.StatusCode);
+            }
+
+            if (!TryParseRemoteCatalogModels(body, out IReadOnlyList<RemoteCatalogModelInfo> catalog))
+            {
+                return new RemoteEndpointCheckResult(
+                    IsSuccess: false,
+                    CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                    Message: "Endpoint returned unexpected /models JSON format.",
+                    StatusCode: (int)response.StatusCode);
+            }
+
+            string summary = catalog.Count > 0
+                ? $"OK ({catalog.Count} models)"
+                : "Connected (0 models listed)";
+
+            return new RemoteEndpointCheckResult(
+                IsSuccess: true,
+                CatalogModels: catalog,
+                Message: summary,
+                StatusCode: (int)response.StatusCode);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new RemoteEndpointCheckResult(
+                IsSuccess: false,
+                CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                Message: "Timed out connecting to endpoint.");
+        }
+        catch (HttpRequestException ex)
+        {
+            return new RemoteEndpointCheckResult(
+                IsSuccess: false,
+                CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                Message: $"Offline: {Truncate(ex.Message, 140)}");
+        }
+        catch (Exception ex)
+        {
+            return new RemoteEndpointCheckResult(
+                IsSuccess: false,
+                CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                Message: $"Error: {Truncate(ex.Message, 140)}");
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<ModelGuardResult> EnsurePreferredModelLoadedAsync(
         LocalAiUserSettings settings,
         string preferredModelId,
@@ -650,6 +742,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         };
 
         ApplyOptionalBearerToken(request, settings.ApiBearerToken);
+        ApplyProviderHeaders(request, endpoint);
 
         HttpResponseMessage response;
         try
@@ -661,7 +754,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException("Local AI server timed out while generating a completion.");
+            throw new TimeoutException($"AI server at '{endpoint.Host}' timed out while generating a completion.");
         }
 
         using (response)
@@ -671,14 +764,14 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 throw new LocalAiAuthenticationException(
-                    $"Local AI server rejected authentication ({(int)response.StatusCode}). Verify your LM Studio API Bearer Token in Settings.",
+                    $"AI server '{endpoint.Host}' rejected authentication ({(int)response.StatusCode}). Verify your API Bearer Token in Settings.",
                     (int)response.StatusCode);
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 throw new InvalidOperationException(
-                    $"Local AI server returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
+                    $"AI server '{endpoint.Host}' returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
             }
 
             return ExtractAssistantCompletion(responseBody);
@@ -686,8 +779,9 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
     }
 
     /// <summary>
-    /// Builds an OpenAI-compatible /v1/* endpoint URI. Automatically appends /v1/ when the user configures
-    /// only a bare server origin such as http://127.0.0.1:1234.
+    /// Builds an OpenAI-compatible endpoint URI. Automatically appends /v1/ when the user configures
+    /// only a bare server origin (such as http://127.0.0.1:1234). Preserves /api/v1/ for remote providers
+    /// such as OpenRouter (https://openrouter.ai/api/v1), while normalizing loopback /api/v1 to /v1/ for LM Studio.
     /// </summary>
     internal static Uri BuildEndpointUri(string baseUrl, string relativePath)
     {
@@ -699,8 +793,9 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         {
             effectiveBase = $"{baseUri.GetLeftPart(UriPartial.Authority)}/v1/";
         }
-        else if (absolutePath.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+        else if (baseUri.IsLoopback && absolutePath.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
         {
+            // Local LM Studio users sometimes paste /api/v1; normalize loopback OpenAI calls to /v1/.
             string prefix = absolutePath[..^"/api/v1".Length];
             effectiveBase = $"{baseUri.GetLeftPart(UriPartial.Authority)}{prefix}/v1/";
         }
@@ -873,6 +968,97 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
         }
+    }
+
+    private static void ApplyProviderHeaders(HttpRequestMessage request, Uri endpoint)
+    {
+        // OpenRouter recommends identifying the desktop client via X-OpenRouter-Title.
+        if (endpoint.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase) ||
+            endpoint.Host.EndsWith(".openrouter.ai", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.TryAddWithoutValidation("X-OpenRouter-Title", "Rollkomat");
+        }
+    }
+
+    internal static bool TryParseRemoteCatalogModels(string json, out IReadOnlyList<RemoteCatalogModelInfo> models)
+    {
+        var list = new List<RemoteCatalogModelInfo>();
+        models = list;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("data", out JsonElement dataArray) ||
+                dataArray.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in dataArray.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                string? id = ReadStringProperty(item, "id");
+                if (string.IsNullOrWhiteSpace(id) || !seen.Add(id))
+                {
+                    continue;
+                }
+
+                string displayName = ReadStringProperty(item, "name") ?? id;
+                bool supportsVision = DetectVisionCapability(item);
+                list.Add(new RemoteCatalogModelInfo(id, displayName, supportsVision));
+            }
+
+            list.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool DetectVisionCapability(JsonElement item)
+    {
+        if (!item.TryGetProperty("architecture", out JsonElement arch) || arch.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (arch.TryGetProperty("input_modalities", out JsonElement modalities) &&
+            modalities.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement mod in modalities.EnumerateArray())
+            {
+                if (mod.ValueKind == JsonValueKind.String &&
+                    string.Equals(mod.GetString()?.Trim(), "image", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        string? modalityStr = ReadStringProperty(arch, "modality");
+        if (!string.IsNullOrWhiteSpace(modalityStr))
+        {
+            int arrowIndex = modalityStr.IndexOf("->", StringComparison.Ordinal);
+            string inputSide = arrowIndex >= 0 ? modalityStr[..arrowIndex] : modalityStr;
+            if (inputSide.Contains("image", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryParseOpenAiModelList(string json, out IReadOnlyList<string> models)

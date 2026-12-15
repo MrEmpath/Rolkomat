@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Rollkomat.App.ViewModels;
@@ -49,7 +50,54 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.PreviewMediaCleared += OnPreviewMediaCleared;
         _viewModel.ReelBuilder.PreviewMediaReady += OnPreviewMediaReady;
         _viewModel.ReelBuilder.SeekPreviewRequested += OnSeekPreviewRequested;
+        Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnWindowLoaded;
+        try
+        {
+            await _viewModel.RefreshAllModelsAtStartupAsync();
+        }
+        catch (Exception)
+        {
+            // Startup refresh is best-effort and must never crash window initialization.
+        }
+    }
+
+    private void OnNetworkTokenPasswordBoxLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not PasswordBox passwordBox || passwordBox.DataContext is not NetworkModelItemViewModel row)
+        {
+            return;
+        }
+
+        if (!string.Equals(passwordBox.Password, row.ApiBearerToken, StringComparison.Ordinal))
+        {
+            passwordBox.Tag = "sync";
+            try
+            {
+                passwordBox.Password = row.ApiBearerToken;
+            }
+            finally
+            {
+                passwordBox.Tag = null;
+            }
+        }
+    }
+
+    private void OnNetworkTokenPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is not PasswordBox passwordBox ||
+            Equals(passwordBox.Tag, "sync") ||
+            passwordBox.DataContext is not NetworkModelItemViewModel row)
+        {
+            return;
+        }
+
+        row.SetApiBearerToken(passwordBox.Password);
     }
 
     private void OnOpenUserGuideClick(object sender, RoutedEventArgs e)

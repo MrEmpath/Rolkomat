@@ -1,3 +1,4 @@
+using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain.Export;
 
 namespace Rollkomat.App.Services;
@@ -18,7 +19,9 @@ public enum OverflowExportChoice
 /// </summary>
 public interface IModule2DialogService
 {
-    bool ConfirmAnalyzeMissingClips(int missingCount, string preferredModule1Model);
+    bool ConfirmAnalyzeMissingClips(int missingCount, string preferredModule1Model, bool isOnlineModel = false);
+
+    bool ConfirmOnlineModelUsage(string operationName, ResolvedAiEndpoint endpoint, string dataDescription);
 
     bool ConfirmMustIncludeOverflow(int mustIncludeCount, int availableSlots, double targetDurationSeconds);
 

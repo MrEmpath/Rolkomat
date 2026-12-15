@@ -28,12 +28,15 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly ILocalAiClient _aiClient;
     private readonly VideoScannerOrchestrator _scannerOrchestrator;
     private readonly IExistingSidecarDialogService _existingSidecarDialogService;
+    private readonly IModule2DialogService _dialogService;
     private readonly AafTimelineExporter _aafTimelineExporter;
 
     private readonly AsyncRelayCommand _testConnectionCommand;
+    private readonly AsyncRelayCommand _refreshAllModelsCommand;
     private readonly AsyncRelayCommand _checkAafEnvironmentCommand;
     private readonly RelayCommand _saveAiSettingsCommand;
     private readonly RelayCommand _clearBearerTokenCommand;
+    private readonly RelayCommand _addNetworkModelCommand;
     private readonly RelayCommand _resetFrameMasterPromptCommand;
     private readonly RelayCommand _resetSummaryMasterPromptCommand;
     private readonly RelayCommand _resetAssemblyMasterPromptCommand;
@@ -41,14 +44,22 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly AsyncRelayCommand _startScanCommand;
     private readonly RelayCommand _cancelScanCommand;
 
+    private readonly List<LocalAiModelInfo> _localDiscoveredModels = [];
+
     private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _refreshCts;
     private bool _isUpdatingPresetFields;
+    private bool _isRebuildingModelChoices;
     private bool _disposed;
 
-    // --- LM Studio Settings & Master Prompts ---
+    // --- LM Studio & Network AI Settings & Master Prompts ---
     private string _localAiBaseUrl;
     private string _selectedModelId;
     private string _selectedModule2ModelId;
+    private string _selectedModule1NetworkProfileId;
+    private string _selectedModule2NetworkProfileId;
+    private ModelChoiceItem? _selectedModule1Choice;
+    private ModelChoiceItem? _selectedModule2Choice;
     private string _bearerTokenInput;
     private bool _hasSavedBearerToken;
     private string _frameAnalysisMasterPrompt;
@@ -56,7 +67,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private string _reelAssemblyMasterPrompt;
     private bool _isTestingConnection;
     private bool _isCheckingAaf;
-    private string _settingsStatusText = "Configure your LM Studio URL, preferred Module 1 / Module 2 models, optional Bearer Token, and Master Prompts.";
+    private string _settingsStatusText = "Configure your LM Studio connection, optional network models (e.g., OpenRouter), preferred M1/M2 models, and Master Prompts.";
     private string _aafEnvironmentStatusText = "Click 'Check Python / pyaaf2' to verify local binary AAF export readiness.";
 
     // --- Module 1 Video Scanner ---
@@ -98,12 +109,15 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _aiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
         _scannerOrchestrator = scannerOrchestrator ?? throw new ArgumentNullException(nameof(scannerOrchestrator));
         _existingSidecarDialogService = existingSidecarDialogService ?? throw new ArgumentNullException(nameof(existingSidecarDialogService));
+        _dialogService = module2DialogService ?? throw new ArgumentNullException(nameof(module2DialogService));
         _aafTimelineExporter = aafTimelineExporter ?? throw new ArgumentNullException(nameof(aafTimelineExporter));
 
         LocalAiUserSettings loadedAi = _aiSettingsStore.Load(settings);
         _localAiBaseUrl = loadedAi.BaseUrl;
         _selectedModelId = loadedAi.ModelId;
         _selectedModule2ModelId = loadedAi.Module2ModelId;
+        _selectedModule1NetworkProfileId = loadedAi.Module1NetworkProfileId;
+        _selectedModule2NetworkProfileId = loadedAi.Module2NetworkProfileId;
         _bearerTokenInput = loadedAi.ApiBearerToken;
         _hasSavedBearerToken = loadedAi.HasBearerToken;
         _frameAnalysisMasterPrompt = loadedAi.EffectiveFrameAnalysisPrompt;
@@ -111,9 +125,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _reelAssemblyMasterPrompt = loadedAi.EffectiveReelAssemblyPrompt;
 
         LoadVarietyPresetRows(loadedAi.EffectiveVarietyPresets);
-
-        AddModelIfMissing(_selectedModelId);
-        AddModelIfMissing(_selectedModule2ModelId);
+        LoadNetworkModelRows(loadedAi.EffectiveNetworkModels);
+        RebuildModelChoiceLists();
 
         ReelBuilder = new ReelBuilderViewModel(
             appSettings: settings,
@@ -135,9 +148,14 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         ReelBuilder.BusyStateChanged += OnReelBuilderBusyChanged;
 
         _testConnectionCommand = new AsyncRelayCommand(
-            TestConnectionAndLoadModelsAsync,
+            () => RefreshAllModelsAsync(isStartup: false),
             canExecute: () => !IsAnyOperationBusy,
             onException: ex => SettingsStatusText = $"Connection test failed: {ex.Message}");
+
+        _refreshAllModelsCommand = new AsyncRelayCommand(
+            () => RefreshAllModelsAsync(isStartup: false),
+            canExecute: () => !IsAnyOperationBusy,
+            onException: ex => SettingsStatusText = $"Model refresh failed: {ex.Message}");
 
         _checkAafEnvironmentCommand = new AsyncRelayCommand(
             CheckAafEnvironmentAsync,
@@ -146,6 +164,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         _saveAiSettingsCommand = new RelayCommand(SaveAiSettings, canExecute: () => !IsAnyOperationBusy);
         _clearBearerTokenCommand = new RelayCommand(ClearBearerToken, canExecute: () => !IsAnyOperationBusy);
+        _addNetworkModelCommand = new RelayCommand(AddNetworkModelRow, canExecute: () => !IsAnyOperationBusy);
 
         _resetFrameMasterPromptCommand = new RelayCommand(
             () =>
@@ -203,7 +222,11 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     public string LocalSettingsFilePath => _aiSettingsStore.SettingsFilePath;
 
-    public ObservableCollection<string> AvailableModels { get; } = [];
+    public ObservableCollection<ModelChoiceItem> AvailableModule1Models { get; } = [];
+
+    public ObservableCollection<ModelChoiceItem> AvailableModule2Models { get; } = [];
+
+    public ObservableCollection<NetworkModelItemViewModel> NetworkModels { get; } = [];
 
     public ObservableCollection<VarietyPresetItemViewModel> VarietyPresets { get; } = [];
 
@@ -231,31 +254,71 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Preferred LM Studio model for Module 1 (Video Analysis / Vision).
+    /// Selected Module 1 model choice (either a local LM Studio model or a manually added online network profile).
     /// </summary>
-    public string SelectedModelId
+    public ModelChoiceItem? SelectedModule1Choice
     {
-        get => _selectedModelId;
+        get => _selectedModule1Choice;
         set
         {
-            if (SetProperty(ref _selectedModelId, value))
+            if (_isRebuildingModelChoices)
             {
+                return;
+            }
+
+            if (SetProperty(ref _selectedModule1Choice, value))
+            {
+                if (value is null)
+                {
+                    _selectedModelId = string.Empty;
+                    _selectedModule1NetworkProfileId = string.Empty;
+                }
+                else if (value.IsOnline)
+                {
+                    _selectedModule1NetworkProfileId = value.NetworkProfileId ?? string.Empty;
+                }
+                else
+                {
+                    _selectedModule1NetworkProfileId = string.Empty;
+                    _selectedModelId = value.ModelId;
+                }
+
                 OnPropertyChanged(nameof(ActiveAiSummary));
             }
         }
     }
 
     /// <summary>
-    /// Optional preferred LM Studio model for Module 2 (Reel Assembly / Text LLM).
-    /// Falls back to <see cref="SelectedModelId"/> when empty.
+    /// Selected Module 2 model choice (fallback to Module 1, a local LM Studio model, or an online network profile).
     /// </summary>
-    public string SelectedModule2ModelId
+    public ModelChoiceItem? SelectedModule2Choice
     {
-        get => _selectedModule2ModelId;
+        get => _selectedModule2Choice;
         set
         {
-            if (SetProperty(ref _selectedModule2ModelId, value))
+            if (_isRebuildingModelChoices)
             {
+                return;
+            }
+
+            if (SetProperty(ref _selectedModule2Choice, value))
+            {
+                if (value is null || value.IsFallback)
+                {
+                    _selectedModule2ModelId = string.Empty;
+                    _selectedModule2NetworkProfileId = string.Empty;
+                }
+                else if (value.IsOnline)
+                {
+                    _selectedModule2NetworkProfileId = value.NetworkProfileId ?? string.Empty;
+                    _selectedModule2ModelId = string.Empty;
+                }
+                else
+                {
+                    _selectedModule2NetworkProfileId = string.Empty;
+                    _selectedModule2ModelId = value.ModelId;
+                }
+
                 OnPropertyChanged(nameof(ActiveAiSummary));
             }
         }
@@ -303,12 +366,13 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         get
         {
-            string m1 = string.IsNullOrWhiteSpace(SelectedModelId) ? "(not set)" : SelectedModelId.Trim();
-            string m2 = string.IsNullOrWhiteSpace(SelectedModule2ModelId)
-                ? $"{m1} (fallback)"
-                : SelectedModule2ModelId.Trim();
-            string authLabel = !string.IsNullOrWhiteSpace(_bearerTokenInput) ? "Bearer ON" : "No Auth";
-            return $"LM Studio: {LocalAiBaseUrl}  |  M1 Model: {m1}  |  M2 Model: {m2}  |  Auth: {authLabel}";
+            LocalAiUserSettings current = BuildCurrentAiSettings();
+            ResolvedAiEndpoint m1 = current.ResolveModule1Endpoint();
+            ResolvedAiEndpoint m2 = current.ResolveModule2Endpoint();
+            bool m2IsFallback = string.IsNullOrWhiteSpace(current.Module2ModelId) &&
+                                string.IsNullOrWhiteSpace(current.Module2NetworkProfileId);
+            string m2Text = m2IsFallback ? $"{m2.DisplayLabel} (fallback)" : m2.DisplayLabel;
+            return $"M1: {m1.DisplayLabel}  |  M2: {m2Text}  |  Network Profiles: {NetworkModels.Count}";
         }
     }
 
@@ -349,9 +413,11 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     public ICommand TestConnectionCommand => _testConnectionCommand;
+    public ICommand RefreshAllModelsCommand => _refreshAllModelsCommand;
     public ICommand CheckAafEnvironmentCommand => _checkAafEnvironmentCommand;
     public ICommand SaveAiSettingsCommand => _saveAiSettingsCommand;
     public ICommand ClearBearerTokenCommand => _clearBearerTokenCommand;
+    public ICommand AddNetworkModelCommand => _addNetworkModelCommand;
     public ICommand ResetFrameMasterPromptCommand => _resetFrameMasterPromptCommand;
     public ICommand ResetSummaryMasterPromptCommand => _resetSummaryMasterPromptCommand;
     public ICommand ResetAssemblyMasterPromptCommand => _resetAssemblyMasterPromptCommand;
@@ -488,15 +554,237 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             ? VarietyPresets.Select(p => p.ToPresetForValidation()).ToArray()
             : ReelVarietyPresetDefaults.CreateDefaults();
 
+        IReadOnlyList<NetworkModelProfile> networkProfiles = NetworkModels
+            .Select(n => n.ToProfile())
+            .ToArray();
+
         return new LocalAiUserSettings(
             BaseUrl: LocalAiBaseUrl?.Trim() ?? string.Empty,
-            ModelId: SelectedModelId?.Trim() ?? string.Empty,
+            ModelId: _selectedModelId?.Trim() ?? string.Empty,
             ApiBearerToken: _bearerTokenInput?.Trim() ?? string.Empty,
-            Module2ModelId: SelectedModule2ModelId?.Trim() ?? string.Empty,
+            Module2ModelId: _selectedModule2ModelId?.Trim() ?? string.Empty,
             FrameAnalysisMasterPrompt: frameOverride,
             ClipSummaryMasterPrompt: summaryOverride,
             ReelAssemblyMasterPrompt: assemblyOverride,
-            VarietyPresets: presets);
+            VarietyPresets: presets,
+            NetworkModels: networkProfiles,
+            Module1NetworkProfileId: _selectedModule1NetworkProfileId?.Trim() ?? string.Empty,
+            Module2NetworkProfileId: _selectedModule2NetworkProfileId?.Trim() ?? string.Empty);
+    }
+
+    /// <summary>
+    /// Refreshes local LM Studio models and configured network model endpoints in the background at application startup
+    /// without blocking the UI or showing modal error popups if servers are offline.
+    /// </summary>
+    public Task RefreshAllModelsAtStartupAsync() => RefreshAllModelsAsync(isStartup: true);
+
+    private void LoadNetworkModelRows(IReadOnlyList<NetworkModelProfile> profiles)
+    {
+        NetworkModels.Clear();
+        foreach (NetworkModelProfile profile in profiles)
+        {
+            NetworkModels.Add(CreateNetworkModelRow(profile));
+        }
+    }
+
+    private NetworkModelItemViewModel CreateNetworkModelRow(NetworkModelProfile profile) =>
+        new(
+            profile: profile,
+            onProfileChanged: () =>
+            {
+                RebuildModelChoiceLists();
+                OnPropertyChanged(nameof(ActiveAiSummary));
+            },
+            fetchCatalogAsync: FetchSingleNetworkModelCatalogAsync,
+            removeRow: RemoveNetworkModelRow,
+            canMutate: () => !IsAnyOperationBusy);
+
+    private void AddNetworkModelRow()
+    {
+        if (NetworkModels.Count >= NetworkModelProfile.MaxNetworkProfiles)
+        {
+            SettingsStatusText = $"Maximum of {NetworkModelProfile.MaxNetworkProfiles} network model profiles reached.";
+            return;
+        }
+
+        var profile = new NetworkModelProfile(
+            Id: Guid.NewGuid().ToString("N"),
+            DisplayName: string.Empty,
+            BaseUrl: NetworkModelProfile.DefaultOpenRouterBaseUrl,
+            ApiBearerToken: string.Empty,
+            ModelId: string.Empty);
+
+        NetworkModels.Add(CreateNetworkModelRow(profile));
+        RebuildModelChoiceLists();
+        OnPropertyChanged(nameof(ActiveAiSummary));
+        SettingsStatusText = "Added new network model row. Enter your API Token, click 'Fetch' to browse/filter models (or type a Model ID), and click 'Save Settings'.";
+    }
+
+    private void RemoveNetworkModelRow(NetworkModelItemViewModel row)
+    {
+        if (!NetworkModels.Remove(row))
+        {
+            return;
+        }
+
+        bool resetSelection = false;
+        if (string.Equals(_selectedModule1NetworkProfileId, row.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedModule1NetworkProfileId = string.Empty;
+            resetSelection = true;
+        }
+
+        if (string.Equals(_selectedModule2NetworkProfileId, row.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedModule2NetworkProfileId = string.Empty;
+            resetSelection = true;
+        }
+
+        RebuildModelChoiceLists();
+        OnPropertyChanged(nameof(ActiveAiSummary));
+        SettingsStatusText = resetSelection
+            ? "Removed network model profile and cleared its module selection (click 'Save Settings' to persist)."
+            : "Removed network model profile (click 'Save Settings' to persist).";
+    }
+
+    private async Task FetchSingleNetworkModelCatalogAsync(NetworkModelItemViewModel row)
+    {
+        NetworkModelProfile profile = row.ToProfile();
+        ValidationResult validation = _aiSettingsValidator.ValidateNetworkProfile(profile, requireModelId: false);
+        if (!validation.IsValid)
+        {
+            row.StatusText = string.Join(" ", validation.Errors);
+            return;
+        }
+
+        row.IsFetching = true;
+        row.StatusText = $"Fetching models from {profile.HostDisplay}...";
+        try
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            RemoteEndpointCheckResult result = await _aiClient.QueryRemoteModelsAsync(
+                profile.BaseUrl,
+                profile.ApiBearerToken,
+                timeoutCts.Token);
+
+            row.ApplyCatalogResult(result);
+            RebuildModelChoiceLists();
+        }
+        finally
+        {
+            row.IsFetching = false;
+        }
+    }
+
+    private void RebuildModelChoiceLists()
+    {
+        _isRebuildingModelChoices = true;
+        try
+        {
+            var localChoices = new List<ModelChoiceItem>();
+            var seenLocalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (LocalAiModelInfo discovered in _localDiscoveredModels)
+            {
+                if (!string.IsNullOrWhiteSpace(discovered.Id) && seenLocalIds.Add(discovered.Id.Trim()))
+                {
+                    localChoices.Add(ModelChoiceItem.CreateLocal(discovered.Id, discovered.IsLoaded));
+                }
+            }
+
+            // Preserve saved local default models even when LM Studio is offline at startup.
+            if (!string.IsNullOrWhiteSpace(_selectedModelId) && seenLocalIds.Add(_selectedModelId.Trim()))
+            {
+                localChoices.Add(ModelChoiceItem.CreateLocal(_selectedModelId, isLoaded: false));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_selectedModule2ModelId) && seenLocalIds.Add(_selectedModule2ModelId.Trim()))
+            {
+                localChoices.Add(ModelChoiceItem.CreateLocal(_selectedModule2ModelId, isLoaded: false));
+            }
+
+            var onlineChoices = new List<ModelChoiceItem>();
+            foreach (NetworkModelItemViewModel row in NetworkModels)
+            {
+                NetworkModelProfile profile = row.ToProfile();
+                onlineChoices.Add(ModelChoiceItem.CreateOnline(
+                    profile.Id,
+                    profile.ModelId,
+                    profile.DropdownDisplayName));
+            }
+
+            AvailableModule1Models.Clear();
+            foreach (ModelChoiceItem item in localChoices)
+            {
+                AvailableModule1Models.Add(item);
+            }
+
+            foreach (ModelChoiceItem item in onlineChoices)
+            {
+                AvailableModule1Models.Add(item);
+            }
+
+            AvailableModule2Models.Clear();
+            ModelChoiceItem fallbackChoice = ModelChoiceItem.CreateModule2Fallback();
+            AvailableModule2Models.Add(fallbackChoice);
+            foreach (ModelChoiceItem item in localChoices)
+            {
+                AvailableModule2Models.Add(item);
+            }
+
+            foreach (ModelChoiceItem item in onlineChoices)
+            {
+                AvailableModule2Models.Add(item);
+            }
+
+            // Restore M1 selection cleanly.
+            ModelChoiceItem? matchedM1 = null;
+            if (!string.IsNullOrWhiteSpace(_selectedModule1NetworkProfileId))
+            {
+                string targetKey = ModelChoiceItem.BuildOnlineKey(_selectedModule1NetworkProfileId);
+                matchedM1 = AvailableModule1Models.FirstOrDefault(
+                    c => string.Equals(c.SelectionKey, targetKey, StringComparison.OrdinalIgnoreCase));
+            }
+            else if (!string.IsNullOrWhiteSpace(_selectedModelId))
+            {
+                string targetKey = ModelChoiceItem.BuildLocalKey(_selectedModelId);
+                matchedM1 = AvailableModule1Models.FirstOrDefault(
+                    c => string.Equals(c.SelectionKey, targetKey, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (matchedM1 is null && AvailableModule1Models.Count > 0 && string.IsNullOrWhiteSpace(_selectedModule1NetworkProfileId) && string.IsNullOrWhiteSpace(_selectedModelId))
+            {
+                matchedM1 = AvailableModule1Models[0];
+                _selectedModelId = matchedM1.IsOnline ? string.Empty : matchedM1.ModelId;
+                _selectedModule1NetworkProfileId = matchedM1.IsOnline ? (matchedM1.NetworkProfileId ?? string.Empty) : string.Empty;
+            }
+
+            _selectedModule1Choice = matchedM1;
+            OnPropertyChanged(nameof(SelectedModule1Choice));
+
+            // Restore M2 selection cleanly (defaults to Module 1 fallback when blank).
+            ModelChoiceItem matchedM2 = fallbackChoice;
+            if (!string.IsNullOrWhiteSpace(_selectedModule2NetworkProfileId))
+            {
+                string targetKey = ModelChoiceItem.BuildOnlineKey(_selectedModule2NetworkProfileId);
+                matchedM2 = AvailableModule2Models.FirstOrDefault(
+                    c => string.Equals(c.SelectionKey, targetKey, StringComparison.OrdinalIgnoreCase)) ?? fallbackChoice;
+            }
+            else if (!string.IsNullOrWhiteSpace(_selectedModule2ModelId))
+            {
+                string targetKey = ModelChoiceItem.BuildLocalKey(_selectedModule2ModelId);
+                matchedM2 = AvailableModule2Models.FirstOrDefault(
+                    c => string.Equals(c.SelectionKey, targetKey, StringComparison.OrdinalIgnoreCase)) ?? fallbackChoice;
+            }
+
+            _selectedModule2Choice = matchedM2;
+            OnPropertyChanged(nameof(SelectedModule2Choice));
+            OnPropertyChanged(nameof(ActiveAiSummary));
+        }
+        finally
+        {
+            _isRebuildingModelChoices = false;
+        }
     }
 
     private void LoadVarietyPresetRows(IReadOnlyList<ReelVarietyPreset> presets)
@@ -534,74 +822,138 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             ExistingSidecarPolicy: ExistingSidecarPolicy.SkipExisting);
     }
 
-    private async Task TestConnectionAndLoadModelsAsync()
+    private async Task RefreshAllModelsAsync(bool isStartup)
     {
-        LocalAiUserSettings candidate = BuildCurrentAiSettings();
-        ValidationResult validation = _aiSettingsValidator.Validate(candidate, requireModelId: false);
-        if (!validation.IsValid)
+        if (_disposed)
         {
-            SettingsStatusText = "Invalid settings:\n" + string.Join(Environment.NewLine, validation.Errors.Select(e => $"- {e}"));
             return;
         }
 
+        LocalAiUserSettings candidate = BuildCurrentAiSettings();
+        if (!isStartup)
+        {
+            ValidationResult validation = _aiSettingsValidator.Validate(candidate, requireModelId: false);
+            if (!validation.IsValid)
+            {
+                SettingsStatusText = "Invalid settings:\n" + string.Join(Environment.NewLine, validation.Errors.Select(e => $"- {e}"));
+                return;
+            }
+        }
+
+        _refreshCts?.Cancel();
+        _refreshCts?.Dispose();
+        _refreshCts = new CancellationTokenSource(isStartup ? TimeSpan.FromSeconds(10) : TimeSpan.FromSeconds(20));
+        CancellationToken ct = _refreshCts.Token;
+
         IsTestingConnection = true;
-        SettingsStatusText = $"Connecting to {candidate.BaseUrl} and querying local models...";
+        SettingsStatusText = isStartup
+            ? "Startup refresh: checking LM Studio and configured network models..."
+            : "Refreshing LM Studio local models and configured network models...";
 
         try
         {
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            LocalAiConnectionResult result = await _aiClient.TestConnectionAndListModelsAsync(candidate, timeoutCts.Token);
+            // Query LM Studio and all configured network endpoints concurrently without blocking the UI thread.
+            Task<LocalAiConnectionResult> lmStudioTask = _aiClient.TestConnectionAndListModelsAsync(candidate, ct);
 
-            if (result.IsSuccess)
+            NetworkModelItemViewModel[] networkRows = NetworkModels.ToArray();
+            var remoteTasks = new Task<(NetworkModelItemViewModel Row, RemoteEndpointCheckResult Result)>[networkRows.Length];
+            for (int i = 0; i < networkRows.Length; i++)
             {
-                string previousM1 = SelectedModelId;
-                string previousM2 = SelectedModule2ModelId;
+                NetworkModelItemViewModel row = networkRows[i];
+                NetworkModelProfile profile = row.ToProfile();
+                row.IsFetching = true;
+                remoteTasks[i] = QuerySingleNetworkRowSafeAsync(row, profile, ct);
+            }
 
-                AvailableModels.Clear();
-                foreach (string model in result.Models)
-                {
-                    AvailableModels.Add(model);
-                }
+            LocalAiConnectionResult lmResult = await lmStudioTask;
+            (NetworkModelItemViewModel Row, RemoteEndpointCheckResult Result)[] remoteResults = await Task.WhenAll(remoteTasks);
 
-                string? matchedM1 = !string.IsNullOrWhiteSpace(previousM1)
-                    ? AvailableModels.FirstOrDefault(m => string.Equals(m, previousM1.Trim(), StringComparison.OrdinalIgnoreCase))
-                    : null;
-
-                if (matchedM1 is not null)
+            if (lmResult.IsSuccess)
+            {
+                _localDiscoveredModels.Clear();
+                if (lmResult.DetailedModels is { Count: > 0 })
                 {
-                    SelectedModelId = matchedM1;
+                    _localDiscoveredModels.AddRange(lmResult.DetailedModels);
                 }
-                else if (!string.IsNullOrWhiteSpace(previousM1))
+                else
                 {
-                    AddModelIfMissing(previousM1);
-                    SelectedModelId = previousM1.Trim();
-                }
-                else if (AvailableModels.Count > 0)
-                {
-                    SelectedModelId = AvailableModels[0];
-                }
-
-                string? matchedM2 = !string.IsNullOrWhiteSpace(previousM2)
-                    ? AvailableModels.FirstOrDefault(m => string.Equals(m, previousM2.Trim(), StringComparison.OrdinalIgnoreCase))
-                    : null;
-
-                if (matchedM2 is not null)
-                {
-                    SelectedModule2ModelId = matchedM2;
-                }
-                else if (!string.IsNullOrWhiteSpace(previousM2))
-                {
-                    AddModelIfMissing(previousM2);
-                    SelectedModule2ModelId = previousM2.Trim();
+                    foreach (string id in lmResult.Models)
+                    {
+                        _localDiscoveredModels.Add(new LocalAiModelInfo(id, IsLoaded: true, LoadedInstanceIds: [id]));
+                    }
                 }
             }
 
-            SettingsStatusText = result.Message;
+            int remoteOkCount = 0;
+            foreach ((NetworkModelItemViewModel row, RemoteEndpointCheckResult res) in remoteResults)
+            {
+                row.IsFetching = false;
+                row.ApplyCatalogResult(res);
+                if (res.IsSuccess)
+                {
+                    remoteOkCount++;
+                }
+            }
+
+            RebuildModelChoiceLists();
+
+            string prefix = isStartup ? "Startup refresh: " : "Refresh complete: ";
+            string lmSummary = lmResult.IsSuccess
+                ? $"LM Studio online ({lmResult.Models.Count} local model(s))."
+                : (isStartup
+                    ? "LM Studio offline (defaults preserved — click 'Refresh Models' after starting LM Studio)."
+                    : lmResult.Message);
+
+            string remoteSummary = networkRows.Length > 0
+                ? $" Network models: {remoteOkCount}/{networkRows.Length} reachable."
+                : string.Empty;
+
+            SettingsStatusText = prefix + lmSummary + remoteSummary;
+        }
+        catch (OperationCanceledException)
+        {
+            foreach (NetworkModelItemViewModel row in NetworkModels)
+            {
+                row.IsFetching = false;
+            }
+
+            if (!_disposed)
+            {
+                SettingsStatusText = isStartup
+                    ? "Startup model refresh timed out (saved defaults preserved — click 'Refresh Models' to retry)."
+                    : "Model refresh timed out.";
+            }
         }
         finally
         {
+            foreach (NetworkModelItemViewModel row in NetworkModels)
+            {
+                row.IsFetching = false;
+            }
+
             IsTestingConnection = false;
         }
+    }
+
+    private async Task<(NetworkModelItemViewModel Row, RemoteEndpointCheckResult Result)> QuerySingleNetworkRowSafeAsync(
+        NetworkModelItemViewModel row,
+        NetworkModelProfile profile,
+        CancellationToken cancellationToken)
+    {
+        ValidationResult validation = _aiSettingsValidator.ValidateNetworkProfile(profile, requireModelId: false);
+        if (!validation.IsValid)
+        {
+            return (row, new RemoteEndpointCheckResult(
+                IsSuccess: false,
+                CatalogModels: Array.Empty<RemoteCatalogModelInfo>(),
+                Message: string.Join(" ", validation.Errors)));
+        }
+
+        RemoteEndpointCheckResult result = await _aiClient.QueryRemoteModelsAsync(
+            profile.BaseUrl,
+            profile.ApiBearerToken,
+            cancellationToken);
+        return (row, result);
     }
 
     private async Task CheckAafEnvironmentAsync()
@@ -641,9 +993,13 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             _aiSettingsStore.Save(candidate);
             HasSavedBearerToken = candidate.HasBearerToken;
             ReelBuilder.RefreshVarietyPresetOptions();
-            SettingsStatusText = candidate.HasBearerToken
-                ? $"Settings, Variety Presets & Master Prompts saved to '{LocalSettingsFilePath}' (Bearer token encrypted via Windows DPAPI)."
-                : $"Settings, Variety Presets & Master Prompts saved to '{LocalSettingsFilePath}' (no Bearer token stored).";
+            int encryptedTokenCount = (candidate.HasBearerToken ? 1 : 0) +
+                                      candidate.EffectiveNetworkModels.Count(p => p.HasBearerToken);
+            string tokenNote = encryptedTokenCount > 0
+                ? $"{encryptedTokenCount} API token(s) encrypted via Windows DPAPI"
+                : "no API tokens stored";
+            SettingsStatusText =
+                $"Settings, {candidate.EffectiveNetworkModels.Count} network model(s), Variety Presets & Master Prompts saved to '{LocalSettingsFilePath}' ({tokenNote}).";
             OnPropertyChanged(nameof(TokenStatusSummary));
             OnPropertyChanged(nameof(ActiveAiSummary));
         }
@@ -775,6 +1131,22 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         VideoScanRequest finalRequest = draftRequest with { ExistingSidecarPolicy = policy };
 
+        // Require explicit user confirmation (with abort) whenever the active Module 1 model is an online network profile.
+        ResolvedAiEndpoint m1Endpoint = aiSettings.ResolveModule1Endpoint();
+        if (m1Endpoint.IsOnline)
+        {
+            bool proceedOnline = _dialogService.ConfirmOnlineModelUsage(
+                "Module 1: Video Clip Scan",
+                m1Endpoint,
+                "downscaled temporary JPEG frames (max 1024 px) and your scan prompt (original video files are NEVER uploaded)");
+            if (!proceedOnline)
+            {
+                ScanStatusText = "Scan aborted by user before sending frames to online model.";
+                AppendScanLog("[INFO] Scan aborted at online model confirmation prompt.");
+                return;
+            }
+        }
+
         _scanCts?.Dispose();
         _scanCts = new CancellationTokenSource();
         IsScanning = true;
@@ -850,24 +1222,21 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _startScanCommand.RaiseCanExecuteChanged();
         _cancelScanCommand.RaiseCanExecuteChanged();
         _testConnectionCommand.RaiseCanExecuteChanged();
+        _refreshAllModelsCommand.RaiseCanExecuteChanged();
         _checkAafEnvironmentCommand.RaiseCanExecuteChanged();
         _saveAiSettingsCommand.RaiseCanExecuteChanged();
         _clearBearerTokenCommand.RaiseCanExecuteChanged();
+        _addNetworkModelCommand.RaiseCanExecuteChanged();
         _resetFrameMasterPromptCommand.RaiseCanExecuteChanged();
         _resetSummaryMasterPromptCommand.RaiseCanExecuteChanged();
         _resetAssemblyMasterPromptCommand.RaiseCanExecuteChanged();
         _resetVarietyPresetsCommand.RaiseCanExecuteChanged();
         (BrowseScanFolderCommand as RelayCommand)?.RaiseCanExecuteChanged();
-        ReelBuilder.RefreshCommandStates();
-    }
-
-    private void AddModelIfMissing(string? modelId)
-    {
-        if (!string.IsNullOrWhiteSpace(modelId) &&
-            !AvailableModels.Contains(modelId.Trim(), StringComparer.OrdinalIgnoreCase))
+        foreach (NetworkModelItemViewModel row in NetworkModels)
         {
-            AvailableModels.Add(modelId.Trim());
+            row.RaiseCommandStates();
         }
+        ReelBuilder.RefreshCommandStates();
     }
 
     private static bool IsDefaultPrompt(string? value, string builtInDefault) =>
@@ -910,6 +1279,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             _scanCts?.Cancel();
+            _refreshCts?.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -918,5 +1288,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         _scanCts?.Dispose();
         _scanCts = null;
+        _refreshCts?.Dispose();
+        _refreshCts = null;
     }
 }

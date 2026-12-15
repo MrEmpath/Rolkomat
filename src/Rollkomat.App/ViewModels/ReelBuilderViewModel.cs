@@ -651,9 +651,11 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         if (importResult.UnanalyzedVideoCount > 0)
         {
             LocalAiUserSettings aiSettings = _getCurrentAiSettings();
+            ResolvedAiEndpoint m1Endpoint = aiSettings.ResolveModule1Endpoint();
             bool shouldAnalyze = _dialogService.ConfirmAnalyzeMissingClips(
                 importResult.UnanalyzedVideoCount,
-                aiSettings.EffectiveModule1ModelId);
+                m1Endpoint.DisplayLabel,
+                m1Endpoint.IsOnline);
 
             if (shouldAnalyze)
             {
@@ -713,6 +715,21 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                          string.Join(Environment.NewLine, aiValidation.Errors.Select(e => $"- {e}"));
             AppendLog("[VALIDATION] Module 1 Preferred Model is required to analyze missing workspace clips.");
             return;
+        }
+
+        ResolvedAiEndpoint m1Endpoint = aiSettings.ResolveModule1Endpoint();
+        if (m1Endpoint.IsOnline)
+        {
+            bool proceedOnline = _dialogService.ConfirmOnlineModelUsage(
+                "Module 1: On-Demand Clip Analysis",
+                m1Endpoint,
+                "downscaled temporary JPEG frames (max 1024 px) and your scan prompt (original video files are NEVER uploaded)");
+            if (!proceedOnline)
+            {
+                StatusText = "On-demand clip analysis aborted by user before sending data to online model.";
+                AppendLog("[INFO] On-demand analysis aborted at online model confirmation prompt.");
+                return;
+            }
         }
 
         VideoScanRequest module1Defaults = _getModule1ScanDefaults();
@@ -921,6 +938,22 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                          string.Join(Environment.NewLine, aiValidation.Errors.Select(e => $"- {e}"));
             AppendLog("[VALIDATION] Configure a Module 2 (or Module 1 fallback) model in LM Studio Settings.");
             return;
+        }
+
+        ResolvedAiEndpoint m2Endpoint = aiSettings.ResolveModule2Endpoint();
+        if (m2Endpoint.IsOnline)
+        {
+            string opName = regenerateUnlockedOnly ? "Module 2: Regenerate Unlocked Slots" : "Module 2: Generate Reel";
+            bool proceedOnline = _dialogService.ConfirmOnlineModelUsage(
+                opName,
+                m2Endpoint,
+                "text clip descriptions (.rollkomat.json metadata) and your reel editorial prompt (no video or audio files are uploaded)");
+            if (!proceedOnline)
+            {
+                StatusText = $"{opName} aborted by user before sending data to online model.";
+                AppendLog($"[INFO] {opName} aborted at online model confirmation prompt.");
+                return;
+            }
         }
 
         // Pre-flight checks & user confirmations for full timeline generation.

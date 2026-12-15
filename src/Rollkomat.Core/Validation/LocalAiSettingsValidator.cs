@@ -29,14 +29,49 @@ public sealed class LocalAiSettingsValidator
 
         var errors = new List<string>();
 
-        ValidateBaseUrl(settings.BaseUrl, errors);
-        ValidateBearerToken(settings.ApiBearerToken, errors);
-        ValidateModelId(settings.ModelId, requireModelId, "Module 1 Vision model", errors);
-        ValidateModelId(settings.Module2ModelId, false, "Module 2 Assembly model", errors);
+        ValidateBaseUrl(settings.BaseUrl, "Local AI Base URL", errors);
+        ValidateBearerToken(settings.ApiBearerToken, "LM Studio API Bearer Token", errors);
+        ValidateNetworkModels(settings.NetworkModels, errors);
+
+        bool hasM1Online = !string.IsNullOrWhiteSpace(settings.Module1NetworkProfileId);
+        if (hasM1Online)
+        {
+            NetworkModelProfile? m1Profile = settings.FindNetworkProfile(settings.Module1NetworkProfileId);
+            if (m1Profile is null)
+            {
+                errors.Add("Selected Module 1 online model profile no longer exists. Re-select a model in Settings.");
+            }
+            else if (requireModelId && string.IsNullOrWhiteSpace(m1Profile.ModelId))
+            {
+                errors.Add($"Selected Module 1 online profile '{m1Profile.EffectiveLabel}' is missing a Model ID.");
+            }
+        }
+        else
+        {
+            ValidateModelId(settings.ModelId, requireModelId, "Module 1 Vision model", errors);
+        }
+
+        bool hasM2Online = !string.IsNullOrWhiteSpace(settings.Module2NetworkProfileId);
+        if (hasM2Online)
+        {
+            NetworkModelProfile? m2Profile = settings.FindNetworkProfile(settings.Module2NetworkProfileId);
+            if (m2Profile is null)
+            {
+                errors.Add("Selected Module 2 online model profile no longer exists. Re-select a model in Settings.");
+            }
+            else if (requireModule2ModelId && string.IsNullOrWhiteSpace(m2Profile.ModelId))
+            {
+                errors.Add($"Selected Module 2 online profile '{m2Profile.EffectiveLabel}' is missing a Model ID.");
+            }
+        }
+        else
+        {
+            ValidateModelId(settings.Module2ModelId, false, "Module 2 Assembly model", errors);
+        }
 
         if (requireModule2ModelId && string.IsNullOrWhiteSpace(settings.EffectiveModule2ModelId))
         {
-            errors.Add("A Module 2 Assembly model (or Module 1 fallback model) must be selected in LM Studio Settings.");
+            errors.Add("A Module 2 Assembly model (or Module 1 fallback model) must be selected in Settings.");
         }
 
         ValidateOptionalMasterPrompt(settings.FrameAnalysisMasterPrompt, "Module 1 Frame Analysis master prompt", errors);
@@ -47,6 +82,83 @@ public sealed class LocalAiSettingsValidator
         return errors.Count == 0
             ? ValidationResult.Success()
             : ValidationResult.Failure(errors);
+    }
+
+    /// <summary>
+    /// Validates a single remote/network model profile (used before per-row model catalog fetching or saving).
+    /// </summary>
+    public ValidationResult ValidateNetworkProfile(NetworkModelProfile? profile, bool requireModelId = false)
+    {
+        if (profile is null)
+        {
+            return ValidationResult.Failure(["Network model profile cannot be null."]);
+        }
+
+        var errors = new List<string>();
+        ValidateSingleNetworkProfile(profile, "Network model", requireModelId, errors);
+        return errors.Count == 0
+            ? ValidationResult.Success()
+            : ValidationResult.Failure(errors);
+    }
+
+    private static void ValidateNetworkModels(IReadOnlyList<NetworkModelProfile>? profiles, List<string> errors)
+    {
+        if (profiles is null || profiles.Count == 0)
+        {
+            return;
+        }
+
+        if (profiles.Count > NetworkModelProfile.MaxNetworkProfiles)
+        {
+            errors.Add($"At most {NetworkModelProfile.MaxNetworkProfiles} network model profiles can be configured.");
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            NetworkModelProfile? profile = profiles[i];
+            string prefix = $"Network model #{i + 1}";
+            if (profile is null)
+            {
+                errors.Add($"{prefix} cannot be null.");
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(profile.Id) || profile.Id.Trim().Length > 64 || ContainsControlCharacters(profile.Id))
+            {
+                errors.Add($"{prefix} has an invalid internal identifier.");
+            }
+            else if (!seenIds.Add(profile.Id.Trim()))
+            {
+                errors.Add($"{prefix} has a duplicate identifier '{profile.Id.Trim()}'.");
+            }
+
+            ValidateSingleNetworkProfile(profile, prefix, requireModelId: false, errors);
+        }
+    }
+
+    private static void ValidateSingleNetworkProfile(
+        NetworkModelProfile profile,
+        string labelPrefix,
+        bool requireModelId,
+        List<string> errors)
+    {
+        if (!string.IsNullOrWhiteSpace(profile.DisplayName))
+        {
+            string trimmedName = profile.DisplayName.Trim();
+            if (trimmedName.Length > NetworkModelProfile.MaxDisplayNameLength)
+            {
+                errors.Add($"{labelPrefix} name must not exceed {NetworkModelProfile.MaxDisplayNameLength} characters.");
+            }
+            else if (ContainsControlCharacters(trimmedName))
+            {
+                errors.Add($"{labelPrefix} name contains invalid control characters.");
+            }
+        }
+
+        ValidateBaseUrl(profile.BaseUrl, $"{labelPrefix} Base URL", errors);
+        ValidateBearerToken(profile.ApiBearerToken, $"{labelPrefix} API Token", errors);
+        ValidateModelId(profile.ModelId, requireModelId, $"{labelPrefix} Model", errors);
     }
 
     private static void ValidateVarietyPresets(IReadOnlyList<ReelVarietyPreset>? presets, List<string> errors)
@@ -100,24 +212,24 @@ public sealed class LocalAiSettingsValidator
         }
     }
 
-    private static void ValidateBaseUrl(string? baseUrl, List<string> errors)
+    private static void ValidateBaseUrl(string? baseUrl, string label, List<string> errors)
     {
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
-            errors.Add("Local AI Base URL is required (for example, http://localhost:1234/v1).");
+            errors.Add($"{label} is required (for example, http://localhost:1234/v1 or https://openrouter.ai/api/v1).");
             return;
         }
 
         string trimmed = baseUrl.Trim();
         if (trimmed.Length > MaxBaseUrlLength)
         {
-            errors.Add($"Local AI Base URL must not exceed {MaxBaseUrlLength} characters.");
+            errors.Add($"{label} must not exceed {MaxBaseUrlLength} characters.");
             return;
         }
 
         if (ContainsControlCharacters(trimmed))
         {
-            errors.Add("Local AI Base URL contains invalid control characters.");
+            errors.Add($"{label} contains invalid control characters.");
             return;
         }
 
@@ -125,18 +237,18 @@ public sealed class LocalAiSettingsValidator
             (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps) ||
             string.IsNullOrWhiteSpace(parsed.Host))
         {
-            errors.Add("Local AI Base URL must be a valid absolute http:// or https:// address.");
+            errors.Add($"{label} must be a valid absolute http:// or https:// address.");
             return;
         }
 
         // Reject embedded credentials in the URL; tokens must be sent via the Authorization header.
         if (!string.IsNullOrEmpty(parsed.UserInfo))
         {
-            errors.Add("Local AI Base URL must not embed credentials; use the API Bearer Token field instead.");
+            errors.Add($"{label} must not embed credentials; use the API Bearer Token field instead.");
         }
     }
 
-    private static void ValidateBearerToken(string? token, List<string> errors)
+    private static void ValidateBearerToken(string? token, string label, List<string> errors)
     {
         if (string.IsNullOrEmpty(token))
         {
@@ -146,7 +258,7 @@ public sealed class LocalAiSettingsValidator
         string trimmed = token.Trim();
         if (trimmed.Length > MaxBearerTokenLength)
         {
-            errors.Add($"API Bearer Token must not exceed {MaxBearerTokenLength} characters.");
+            errors.Add($"{label} must not exceed {MaxBearerTokenLength} characters.");
         }
 
         // Restrict Bearer tokens to visible ASCII (0x21..0x7E) to prevent HTTP header injection and non-ASCII encoding failures.
@@ -154,7 +266,7 @@ public sealed class LocalAiSettingsValidator
         {
             if (ch < 0x21 || ch > 0x7E)
             {
-                errors.Add("API Bearer Token must contain only visible ASCII characters (no spaces, control characters, or non-ASCII symbols).");
+                errors.Add($"{label} must contain only visible ASCII characters (no spaces, control characters, or non-ASCII symbols).");
                 return;
             }
         }

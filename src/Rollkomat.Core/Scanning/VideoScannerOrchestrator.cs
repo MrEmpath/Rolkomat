@@ -99,61 +99,76 @@ public sealed class VideoScannerOrchestrator
         bool hasClipToAnalyze = clips.Any(c =>
             !(c.HasExistingSidecar && request.ExistingSidecarPolicy == ExistingSidecarPolicy.SkipExisting));
 
-        string activeModelId = aiSettings.EffectiveModule1ModelId;
+        ResolvedAiEndpoint resolvedEndpoint = aiSettings.ResolveModule1Endpoint();
+        LocalAiUserSettings runtimeAiSettings = resolvedEndpoint.ToRuntimeSettings(aiSettings);
+        string activeModelId = resolvedEndpoint.ModelId;
 
-        // Enforce LM Studio Model Guard before extracting frames or querying the Vision model.
+        // Enforce LM Studio Model Guard for local models; skip automatically for online network profiles.
         if (hasClipToAnalyze)
         {
-            var guardProgress = new Progress<string>(msg =>
-                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, msg)));
-
-            try
+            if (resolvedEndpoint.IsOnline)
             {
-                ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
-                    aiSettings,
-                    activeModelId,
-                    guardProgress,
-                    cancellationToken);
+                progress?.Report(new ScanProgressUpdate(
+                    CurrentClipIndex: 0,
+                    TotalClips: totalClips,
+                    CurrentClipName: string.Empty,
+                    CurrentFrameIndex: 0,
+                    TotalFramesInClip: 0,
+                    Message: $"Online model selected: {resolvedEndpoint.DisplayLabel} ({resolvedEndpoint.HostDisplay}) — LM Studio Model Guard skipped."));
+            }
+            else
+            {
+                var guardProgress = new Progress<string>(msg =>
+                    progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, msg)));
 
-                if (!guardResult.IsReady)
+                try
                 {
-                    errors.Add(guardResult.Message);
-                    progress?.Report(new ScanProgressUpdate(
-                        CurrentClipIndex: 0,
-                        TotalClips: totalClips,
-                        CurrentClipName: string.Empty,
-                        CurrentFrameIndex: 0,
-                        TotalFramesInClip: 0,
-                        Message: $"Model Guard stopped scan: {guardResult.Message}",
-                        IsError: true));
+                    ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
+                        runtimeAiSettings,
+                        activeModelId,
+                        guardProgress,
+                        cancellationToken);
 
-                    return new ScanBatchSummary(
-                        TotalDiscovered: totalClips,
-                        ProcessedCount: 0,
-                        SkippedCount: 0,
-                        FailedCount: totalClips,
-                        WasCancelled: false,
-                        Errors: errors);
+                    if (!guardResult.IsReady)
+                    {
+                        errors.Add(guardResult.Message);
+                        progress?.Report(new ScanProgressUpdate(
+                            CurrentClipIndex: 0,
+                            TotalClips: totalClips,
+                            CurrentClipName: string.Empty,
+                            CurrentFrameIndex: 0,
+                            TotalFramesInClip: 0,
+                            Message: $"Model Guard stopped scan: {guardResult.Message}",
+                            IsError: true));
+
+                        return new ScanBatchSummary(
+                            TotalDiscovered: totalClips,
+                            ProcessedCount: 0,
+                            SkippedCount: 0,
+                            FailedCount: totalClips,
+                            WasCancelled: false,
+                            Errors: errors);
+                    }
+
+                    activeModelId = guardResult.ActiveModelId;
                 }
-
-                activeModelId = guardResult.ActiveModelId;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return new ScanBatchSummary(totalClips, 0, 0, 0, WasCancelled: true, Errors: errors);
-            }
-            catch (LocalAiAuthenticationException authEx)
-            {
-                errors.Add(authEx.Message);
-                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, authEx.Message, IsError: true));
-                return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
-            }
-            catch (Exception ex)
-            {
-                string guardError = $"Model Guard failed before scanning: {ex.Message}";
-                errors.Add(guardError);
-                progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, guardError, IsError: true));
-                return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return new ScanBatchSummary(totalClips, 0, 0, 0, WasCancelled: true, Errors: errors);
+                }
+                catch (LocalAiAuthenticationException authEx)
+                {
+                    errors.Add(authEx.Message);
+                    progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, authEx.Message, IsError: true));
+                    return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
+                }
+                catch (Exception ex)
+                {
+                    string guardError = $"Model Guard failed before scanning: {ex.Message}";
+                    errors.Add(guardError);
+                    progress?.Report(new ScanProgressUpdate(0, totalClips, string.Empty, 0, 0, guardError, IsError: true));
+                    return new ScanBatchSummary(totalClips, 0, 0, totalClips, WasCancelled: false, Errors: errors);
+                }
             }
         }
 
@@ -239,7 +254,7 @@ public sealed class VideoScannerOrchestrator
                         frame,
                         metadata,
                         request.UserPrompt,
-                        aiSettings,
+                        runtimeAiSettings,
                         activeModelId,
                         cancellationToken);
 
@@ -266,7 +281,7 @@ public sealed class VideoScannerOrchestrator
                     metadata,
                     request.UserPrompt,
                     analyzedFrames,
-                    aiSettings,
+                    runtimeAiSettings,
                     activeModelId,
                     cancellationToken);
 

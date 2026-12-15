@@ -110,24 +110,40 @@ public sealed class ReelAssemblyOrchestrator
 
         IReadOnlyList<LoadedWorkspaceAsset> numberedAssets = WorkspaceAssetLoader.AssignCatalogIds(healthyAssets);
 
-        // Enforce LM Studio Model Guard before sending any assembly prompts.
-        progress?.Report(new ReelOperationProgress(
-            8.0,
-            $"Model Guard: verifying Module 2 preferred model '{aiSettings.EffectiveModule2ModelId}'..."));
-        var guardProgress = new Progress<string>(msg => progress?.Report(new ReelOperationProgress(12.0, msg)));
+        ResolvedAiEndpoint resolvedEndpoint = aiSettings.ResolveModule2Endpoint();
+        LocalAiUserSettings runtimeAiSettings = resolvedEndpoint.ToRuntimeSettings(aiSettings);
+        string activeModelId = resolvedEndpoint.ModelId;
+        bool modelWasSwitched = false;
 
-        ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
-            aiSettings,
-            aiSettings.EffectiveModule2ModelId,
-            guardProgress,
-            cancellationToken);
-
-        if (!guardResult.IsReady)
+        // Enforce LM Studio Model Guard for local models; skip automatically for online network profiles.
+        if (resolvedEndpoint.IsOnline)
         {
-            throw new InvalidOperationException($"Model Guard stopped reel assembly: {guardResult.Message}");
+            progress?.Report(new ReelOperationProgress(
+                10.0,
+                $"Online model selected: {resolvedEndpoint.DisplayLabel} ({resolvedEndpoint.HostDisplay}) — LM Studio Model Guard skipped."));
+        }
+        else
+        {
+            progress?.Report(new ReelOperationProgress(
+                8.0,
+                $"Model Guard: verifying Module 2 preferred model '{activeModelId}'..."));
+            var guardProgress = new Progress<string>(msg => progress?.Report(new ReelOperationProgress(12.0, msg)));
+
+            ModelGuardResult guardResult = await _aiClient.EnsurePreferredModelLoadedAsync(
+                runtimeAiSettings,
+                activeModelId,
+                guardProgress,
+                cancellationToken);
+
+            if (!guardResult.IsReady)
+            {
+                throw new InvalidOperationException($"Model Guard stopped reel assembly: {guardResult.Message}");
+            }
+
+            activeModelId = guardResult.ActiveModelId;
+            modelWasSwitched = guardResult.SwitchedModels;
         }
 
-        string activeModelId = guardResult.ActiveModelId;
         progress?.Report(new ReelOperationProgress(
             16.0,
             $"Starting {ReelFormatCatalog.GetSelectionModeDisplayName(normalizedRequest.SelectionMode)} " +
@@ -135,7 +151,7 @@ public sealed class ReelAssemblyOrchestrator
 
         IReadOnlyList<TimelineSlot> assembledSlots = await AssembleIterativelyAsync(
             normalizedRequest,
-            aiSettings,
+            runtimeAiSettings,
             activeModelId,
             varietyPreset,
             effectiveSeed,
@@ -161,7 +177,7 @@ public sealed class ReelAssemblyOrchestrator
         return new ReelAssemblyResult(
             Slots: assembledSlots,
             ModelUsed: activeModelId,
-            ModelWasSwitched: guardResult.SwitchedModels,
+            ModelWasSwitched: modelWasSwitched,
             Warnings: warnings,
             SeedUsed: effectiveSeed,
             Defects: defects,
@@ -1113,24 +1129,48 @@ public sealed class ReelAssemblyOrchestrator
             }
         }
 
-        // After repeated consecutive LLM failures, probe LM Studio health and abort if the server/model went down
-        // or if consecutive failures exceed the safety cap.
+        // After repeated consecutive LLM failures, probe the active AI endpoint (local LM Studio or remote online endpoint)
+        // and abort if the server/model is unreachable or if consecutive failures exceed the safety cap.
         if (llmState.ConsecutiveFailures % ConsecutiveLlmFailureHealthCheckThreshold == 0)
         {
+            bool isOnlineEndpoint = aiSettings.ResolveModule2Endpoint().IsOnline;
+            string providerName = isOnlineEndpoint ? "Online AI endpoint" : "LM Studio";
+
             progress?.Report(new ReelOperationProgress(
                 52.0,
-                $"Repeated LLM failures ({llmState.ConsecutiveFailures}x). Checking LM Studio server health...",
+                $"Repeated LLM failures ({llmState.ConsecutiveFailures}x). Checking {providerName} health...",
                 IsWarning: true));
 
-            LocalAiConnectionResult health = await _aiClient.TestConnectionAndListModelsAsync(aiSettings, cancellationToken);
-            bool modelStillAvailable = health.IsSuccess &&
-                                       health.Models.Any(m => string.Equals(m, activeModelId, StringComparison.OrdinalIgnoreCase));
+            bool isHealthy;
+            bool modelStillAvailable;
+            string healthMessage;
 
-            if (!health.IsSuccess || !modelStillAvailable)
+            if (isOnlineEndpoint)
             {
-                string statusNote = !health.IsSuccess
-                    ? $"LM Studio health check FAILED: {health.Message}"
-                    : $"LM Studio is reachable, but active model '{activeModelId}' is no longer available ({health.Message}).";
+                RemoteEndpointCheckResult remoteHealth = await _aiClient.QueryRemoteModelsAsync(
+                    aiSettings.BaseUrl,
+                    aiSettings.ApiBearerToken,
+                    cancellationToken);
+                isHealthy = remoteHealth.IsSuccess;
+                modelStillAvailable = remoteHealth.IsSuccess &&
+                                      (remoteHealth.CatalogModels.Count == 0 ||
+                                       remoteHealth.CatalogModels.Any(m => string.Equals(m.Id, activeModelId, StringComparison.OrdinalIgnoreCase)));
+                healthMessage = remoteHealth.Message;
+            }
+            else
+            {
+                LocalAiConnectionResult health = await _aiClient.TestConnectionAndListModelsAsync(aiSettings, cancellationToken);
+                isHealthy = health.IsSuccess;
+                modelStillAvailable = health.IsSuccess &&
+                                      health.Models.Any(m => string.Equals(m, activeModelId, StringComparison.OrdinalIgnoreCase));
+                healthMessage = health.Message;
+            }
+
+            if (!isHealthy || !modelStillAvailable)
+            {
+                string statusNote = !isHealthy
+                    ? $"{providerName} health check FAILED: {healthMessage}"
+                    : $"{providerName} is reachable, but active model '{activeModelId}' is no longer available ({healthMessage}).";
 
                 string report = BuildDiagnosticReport(defects, statusNote) ?? statusNote;
                 throw new ReelAssemblyFaultException(
@@ -1143,8 +1183,8 @@ public sealed class ReelAssemblyOrchestrator
             if (llmState.ConsecutiveFailures >= MaxConsecutiveLlmFailuresBeforeAbort)
             {
                 string capNote =
-                    $"LM Studio is reachable ({health.Message}), but model '{activeModelId}' returned invalid/truncated JSON " +
-                    $"{llmState.ConsecutiveFailures} consecutive times. Check Context Length / Max Predicted Tokens in LM Studio.";
+                    $"{providerName} is reachable ({healthMessage}), but model '{activeModelId}' returned invalid/truncated JSON " +
+                    $"{llmState.ConsecutiveFailures} consecutive times.";
                 string report = BuildDiagnosticReport(defects, capNote) ?? capNote;
                 throw new ReelAssemblyFaultException(
                     $"Assembly aborted after {llmState.ConsecutiveFailures} consecutive LLM errors.",
@@ -1153,7 +1193,7 @@ public sealed class ReelAssemblyOrchestrator
                     isLmStudioOffline: false);
             }
 
-            warnings.Add($"LM Studio health check passed ({health.Message}), continuing with alternative scanned clips.");
+            warnings.Add($"{providerName} health check passed ({healthMessage}), continuing with alternative scanned clips.");
         }
     }
 

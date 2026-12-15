@@ -47,26 +47,27 @@ This script verifies or installs **FFmpeg/FFprobe** (via `winget`) and creates t
 
 ---
 
-## 3. `LM Studio Settings` Tab — Configuration & VRAM Protection
+## 3. `AI & Model Settings` Tab — LM Studio, Network Models & VRAM Protection
 
-In **LM Studio Settings**, configure your local AI backend:
+In **AI & Model Settings**, configure your local LM Studio backend and optional remote OpenAI-compatible network models (such as **OpenRouter**):
 
-- **Base URL:** Local server URL, defaulting to `http://localhost:1234/v1` (or `http://127.0.0.1:1234`).
-- **API Bearer Token (optional):** If you enabled authentication in LM Studio, paste your token here. It is stored **outside Git** in `%LocalAppData%\Rollkomat\local-settings.json`, encrypted with **Windows DPAPI** (scoped to your current Windows user). Leave blank if LM Studio auth is disabled.
-- **Test Connection & Load Models:** Queries LM Studio (`GET /api/v1/models` with `GET /v1/models` fallback) and populates all installed models.
-- **Preferred Model — Module 1 (Vision) & Module 2 (Text):** Choose separate models for video scanning and reel assembly. If Module 2 is left blank, Rollkomat falls back to Module 1's model.
+- **Base URL (LM Studio):** Local server URL, defaulting to `http://localhost:1234/v1` (or `http://127.0.0.1:1234`).
+- **LM Studio API Bearer Token (optional):** If you enabled authentication in LM Studio, paste your token here. It is stored **outside Git** in `%LocalAppData%\Rollkomat\local-settings.json`, encrypted with **Windows DPAPI** (scoped to your current Windows user). Leave blank if LM Studio auth is disabled.
+- **Startup Auto-Refresh & `↻ Refresh Models`:** When Rollkomat launches, it silently queries LM Studio (`GET /api/v1/models` with `GET /v1/models` fallback) and verifies any configured network models in the background without blocking startup or overwriting your saved default selections. If LM Studio was closed when Rollkomat started, click **`↻ Refresh Models (LM Studio + Network)`** after starting LM Studio.
+- **Preferred Model — Module 1 (Vision) & Module 2 (Text):** Both dropdowns list all local `[LM Studio]` models alongside only the `[Online]` network models you manually added below. If Module 2 is set to **(Use Module 1 model as fallback)**, it inherits Module 1's model, endpoint, and token.
+- **Network Models (`+ Add Network Model`):** Add independent remote model profiles (e.g., OpenRouter `https://openrouter.ai/api/v1` or any OpenAI-compatible API). Each row stores its own optional **Label**, **Base URL**, individually DPAPI-encrypted **API Token**, and **Model ID**. Click **`Fetch`** on any row (or use **`↻ Refresh Models`**) to load the provider's `/models` catalog, type into **Filter catalog** (e.g., `gemini`, `claude`, `vision`) to narrow large catalogs like OpenRouter (`[Vision]` marks image-capable models), and pick a model or type any `Model ID` directly.
 - **Check Python / pyaaf2:** Verifies that `tools/aaf_bridge.py` is ready for binary AAF export.
 - **Master Skill Prompts:** Three editable system prompt areas (explained in detail in Section 7) with one-click **Reset to Default** buttons.
-- **Save Settings & Master Prompts:** Persists your configuration locally in `%LocalAppData%\Rollkomat\local-settings.json`.
+- **Save Settings & Master Prompts:** Persists your local and network model configuration locally in `%LocalAppData%\Rollkomat\local-settings.json`.
 
-### How Model Guard Works (Protecting GPU VRAM)
+### How Model Guard & Online Safety Work
 
-Before Module 1 or Module 2 starts, Rollkomat runs an automatic **Model Guard** pre-flight check:
-1. Checks which model instances are currently loaded in LM Studio (`/api/v1/models`).
-2. If a different model is occupying GPU memory, Rollkomat **automatically unloads it** (`/api/v1/models/unload`) to free VRAM.
-3. **Automatically loads** the preferred model for the active module (`/api/v1/models/load`).
-
-This lets you pair a large Vision model in Module 1 with a separate large Text model in Module 2 even on 12 GB VRAM GPUs without manually swapping models in LM Studio.
+- **Local `[LM Studio]` Models (VRAM Protection):** Before Module 1 or Module 2 starts, Rollkomat runs an automatic **Model Guard** pre-flight check:
+  1. Checks which model instances are currently loaded in LM Studio (`/api/v1/models`).
+  2. If a different model is occupying GPU memory, Rollkomat **automatically unloads it** (`/api/v1/models/unload`) to free VRAM.
+  3. **Automatically loads** the preferred model for the active module (`/api/v1/models/load`).
+  This lets you pair a large Vision model in Module 1 with a separate large Text model in Module 2 even on 12 GB VRAM GPUs without manually swapping models in LM Studio.
+- **Online `[Online]` Network Models:** LM Studio Model Guard is **automatically skipped**. Before starting Module 1 scanning, on-demand clip analysis, or Module 2 reel generation/regeneration with an `[Online]` model, Rollkomat displays a **confirmation warning with an Abort option** showing the exact model, remote endpoint, and what data will be sent (downscaled JPEG frames in Module 1; text `.rollkomat.json` metadata in Module 2 — original source video/audio files are never uploaded or modified).
 
 ---
 

@@ -85,6 +85,59 @@ public sealed class LocalAiSettingsStore
                 }
             }
 
+            var networkModels = new List<NetworkModelProfile>();
+            if (persisted.NetworkModels is not null)
+            {
+                foreach (PersistedNetworkModelProfile? item in persisted.NetworkModels)
+                {
+                    if (item is null)
+                    {
+                        continue;
+                    }
+
+                    string profileToken = string.Empty;
+                    if (!string.IsNullOrWhiteSpace(item.ProtectedApiBearerToken))
+                    {
+                        try
+                        {
+                            profileToken = _tokenProtector.Unprotect(item.ProtectedApiBearerToken);
+                        }
+                        catch (Exception)
+                        {
+                            // Fall back cleanly to empty token if encrypted under another Windows profile or corrupted.
+                            profileToken = string.Empty;
+                        }
+                    }
+
+                    string profileId = string.IsNullOrWhiteSpace(item.Id)
+                        ? Guid.NewGuid().ToString("N")
+                        : item.Id.Trim();
+
+                    networkModels.Add(new NetworkModelProfile(
+                        Id: profileId,
+                        DisplayName: item.DisplayName?.Trim() ?? string.Empty,
+                        BaseUrl: string.IsNullOrWhiteSpace(item.BaseUrl)
+                            ? NetworkModelProfile.DefaultOpenRouterBaseUrl
+                            : item.BaseUrl.Trim(),
+                        ApiBearerToken: profileToken,
+                        ModelId: item.ModelId?.Trim() ?? string.Empty));
+                }
+            }
+
+            string m1NetworkId = persisted.Module1NetworkProfileId?.Trim() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(m1NetworkId) &&
+                !networkModels.Any(p => string.Equals(p.Id, m1NetworkId, StringComparison.OrdinalIgnoreCase)))
+            {
+                m1NetworkId = string.Empty;
+            }
+
+            string m2NetworkId = persisted.Module2NetworkProfileId?.Trim() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(m2NetworkId) &&
+                !networkModels.Any(p => string.Equals(p.Id, m2NetworkId, StringComparison.OrdinalIgnoreCase)))
+            {
+                m2NetworkId = string.Empty;
+            }
+
             return new LocalAiUserSettings(
                 BaseUrl: baseUrl,
                 ModelId: modelId,
@@ -93,7 +146,10 @@ public sealed class LocalAiSettingsStore
                 FrameAnalysisMasterPrompt: persisted.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
                 ClipSummaryMasterPrompt: persisted.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
                 ReelAssemblyMasterPrompt: persisted.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty,
-                VarietyPresets: ReelVarietyPresetDefaults.NormalizeOrDefault(persisted.VarietyPresets));
+                VarietyPresets: ReelVarietyPresetDefaults.NormalizeOrDefault(persisted.VarietyPresets),
+                NetworkModels: networkModels,
+                Module1NetworkProfileId: m1NetworkId,
+                Module2NetworkProfileId: m2NetworkId);
         }
         catch (Exception)
         {
@@ -118,6 +174,23 @@ public sealed class LocalAiSettingsStore
             ? string.Empty
             : _tokenProtector.Protect(settings.ApiBearerToken.Trim());
 
+        var persistedNetworkModels = new List<PersistedNetworkModelProfile>();
+        foreach (NetworkModelProfile profile in settings.EffectiveNetworkModels)
+        {
+            string protectedProfileToken = string.IsNullOrWhiteSpace(profile.ApiBearerToken)
+                ? string.Empty
+                : _tokenProtector.Protect(profile.ApiBearerToken.Trim());
+
+            persistedNetworkModels.Add(new PersistedNetworkModelProfile
+            {
+                Id = string.IsNullOrWhiteSpace(profile.Id) ? Guid.NewGuid().ToString("N") : profile.Id.Trim(),
+                DisplayName = profile.DisplayName?.Trim() ?? string.Empty,
+                BaseUrl = profile.BaseUrl?.Trim() ?? string.Empty,
+                ProtectedApiBearerToken = protectedProfileToken,
+                ModelId = profile.ModelId?.Trim() ?? string.Empty
+            });
+        }
+
         var payload = new PersistedLocalAiSettings
         {
             LocalAiBaseUrl = settings.BaseUrl?.Trim() ?? string.Empty,
@@ -127,7 +200,10 @@ public sealed class LocalAiSettingsStore
             FrameAnalysisMasterPrompt = settings.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
             ClipSummaryMasterPrompt = settings.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
             ReelAssemblyMasterPrompt = settings.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty,
-            VarietyPresets = settings.EffectiveVarietyPresets.ToList()
+            VarietyPresets = settings.EffectiveVarietyPresets.ToList(),
+            NetworkModels = persistedNetworkModels,
+            Module1NetworkProfileId = settings.Module1NetworkProfileId?.Trim() ?? string.Empty,
+            Module2NetworkProfileId = settings.Module2NetworkProfileId?.Trim() ?? string.Empty
         };
 
         string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -164,5 +240,17 @@ public sealed class LocalAiSettingsStore
         public string ClipSummaryMasterPrompt { get; set; } = string.Empty;
         public string ReelAssemblyMasterPrompt { get; set; } = string.Empty;
         public List<ReelVarietyPreset>? VarietyPresets { get; set; }
+        public List<PersistedNetworkModelProfile>? NetworkModels { get; set; }
+        public string Module1NetworkProfileId { get; set; } = string.Empty;
+        public string Module2NetworkProfileId { get; set; } = string.Empty;
+    }
+
+    private sealed class PersistedNetworkModelProfile
+    {
+        public string Id { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string BaseUrl { get; set; } = string.Empty;
+        public string ProtectedApiBearerToken { get; set; } = string.Empty;
+        public string ModelId { get; set; } = string.Empty;
     }
 }

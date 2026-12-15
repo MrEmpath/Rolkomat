@@ -799,12 +799,12 @@
             </TabItem>
 
             <!-- ============================================================= -->
-            <!-- TAB 3: LM STUDIO SETTINGS, MODEL GUARD & MASTER PROMPTS       -->
+            <!-- TAB 3: AI & MODEL SETTINGS, NETWORK MODELS & MASTER PROMPTS   -->
             <!-- ============================================================= -->
-            <TabItem Header="LM Studio Settings" Padding="14,7">
+            <TabItem Header="AI &amp; Model Settings" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="18">
-                        <TextBlock Text="Local AI Server Connection &amp; Preferred Models (LM Studio Model Guard)"
+                        <TextBlock Text="Local LM Studio, Network Models (OpenRouter) &amp; Preferred Module Models"
                                    FontSize="16"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,10" />
@@ -815,7 +815,7 @@
                                 CornerRadius="4"
                                 Padding="10"
                                 Margin="0,0,0,14">
-                            <TextBlock Text="Model Guard: Before running Module 1 or Module 2, Rollkomat checks LM Studio (/api/v1/models). If that module's preferred model is not loaded, Rollkomat automatically unloads conflicting instances (freeing GPU VRAM) and loads the preferred model."
+                            <TextBlock Text="Model Guard &amp; Online Safety: Local [LM Studio] models are auto-managed by Model Guard (/api/v1/models, /unload, /load) to protect GPU VRAM. Manually added [Online] models (e.g., OpenRouter) skip Model Guard and always ask for your confirmation before sending frames or text online. Models auto-refresh at startup while keeping your saved defaults."
                                        Foreground="#1E3A8A"
                                        TextWrapping="Wrap"
                                        FontSize="12" />
@@ -828,7 +828,7 @@
                                  Padding="8,6"
                                  Margin="0,0,0,12" />
 
-                        <TextBlock Text="API Bearer Token (Optional — leave empty if LM Studio auth is disabled)"
+                        <TextBlock Text="LM Studio API Bearer Token (Optional — leave empty if LM Studio auth is disabled)"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,4" />
                         <Grid Margin="0,0,0,4">
@@ -852,14 +852,15 @@
                                    Margin="0,0,0,12" />
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                            <Button Content="Test Connection &amp; Load Models"
-                                    Command="{Binding TestConnectionCommand}"
+                            <Button Content="↻ Refresh Models (LM Studio + Network)"
+                                    Command="{Binding RefreshAllModelsCommand}"
                                     Padding="16,8"
                                     Margin="0,0,10,0"
                                     Background="#0F766E"
                                     Foreground="White"
                                     BorderThickness="0"
-                                    FontWeight="SemiBold" />
+                                    FontWeight="SemiBold"
+                                    ToolTip="Re-fetch full model list from LM Studio and verify/refresh all configured network models." />
 
                             <Button Content="Save Settings &amp; Master Prompts"
                                     Command="{Binding SaveAiSettingsCommand}"
@@ -881,9 +882,9 @@
                                 <TextBlock Text="Module 1 Preferred Model (Video Analysis / Vision)"
                                            FontWeight="SemiBold"
                                            Margin="0,0,0,4" />
-                                <ComboBox ItemsSource="{Binding AvailableModels}"
-                                          Text="{Binding SelectedModelId, UpdateSourceTrigger=PropertyChanged}"
-                                          IsEditable="True"
+                                <ComboBox ItemsSource="{Binding AvailableModule1Models}"
+                                          SelectedItem="{Binding SelectedModule1Choice, Mode=TwoWay}"
+                                          DisplayMemberPath="DisplayName"
                                           Padding="6,6" />
                             </StackPanel>
 
@@ -891,9 +892,9 @@
                                 <TextBlock Text="Module 2 Preferred Model (Reel Assembly / Text — optional fallback to M1)"
                                            FontWeight="SemiBold"
                                            Margin="0,0,0,4" />
-                                <ComboBox ItemsSource="{Binding AvailableModels}"
-                                          Text="{Binding SelectedModule2ModelId, UpdateSourceTrigger=PropertyChanged}"
-                                          IsEditable="True"
+                                <ComboBox ItemsSource="{Binding AvailableModule2Models}"
+                                          SelectedItem="{Binding SelectedModule2Choice, Mode=TwoWay}"
+                                          DisplayMemberPath="DisplayName"
                                           Padding="6,6" />
                             </StackPanel>
                         </Grid>
@@ -910,6 +911,168 @@
                                      BorderThickness="0"
                                      Background="Transparent"
                                      Foreground="#1E293B" />
+                        </Border>
+
+                        <!-- Network Models (OpenRouter / OpenAI-Compatible APIs) -->
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Network Models (OpenRouter / OpenAI-Compatible APIs)"
+                                           FontSize="15"
+                                           FontWeight="SemiBold" />
+                                <TextBlock Text="Add independent remote model entries (Base URL + DPAPI-encrypted API Token + Model ID). Only manually added rows appear in the Module 1 / Module 2 dropdowns above. Use 'Fetch' + Filter to quickly find OpenRouter models ([Vision] indicates image support)."
+                                           Foreground="#475569"
+                                           FontSize="12"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,12,0" />
+                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Content="+ Add Network Model"
+                                    Command="{Binding AddNetworkModelCommand}"
+                                    VerticalAlignment="Top"
+                                    Padding="14,7"
+                                    Background="#0284C7"
+                                    Foreground="White"
+                                    BorderThickness="0"
+                                    FontWeight="SemiBold" />
+                        </Grid>
+
+                        <Border BorderBrush="#CBD5E1"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="10"
+                                Margin="0,0,0,16"
+                                Background="#F8FAFC">
+                            <StackPanel>
+                                <ItemsControl ItemsSource="{Binding NetworkModels}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#FFFFFF"
+                                                    BorderBrush="#CBD5E1"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="10"
+                                                    Margin="0,0,0,8">
+                                                <StackPanel>
+                                                    <!-- Row 1: Label, Base URL, API Token, Remove -->
+                                                    <Grid Margin="0,0,0,8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1.1*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="1.6*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="1.4*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <StackPanel Grid.Column="0">
+                                                            <TextBlock Text="Label (optional)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Padding="6,5"
+                                                                     ToolTip="Optional friendly name shown in Module 1 &amp; Module 2 dropdowns." />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2">
+                                                            <TextBlock Text="Base URL (e.g., https://openrouter.ai/api/v1)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBox Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Padding="6,5" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="4">
+                                                            <TextBlock Text="API Token (DPAPI encrypted)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <PasswordBox Padding="6,5"
+                                                                         Loaded="OnNetworkTokenPasswordBoxLoaded"
+                                                                         PasswordChanged="OnNetworkTokenPasswordChanged" />
+                                                        </StackPanel>
+
+                                                        <Button Grid.Column="6"
+                                                                Content="Remove"
+                                                                Command="{Binding RemoveCommand}"
+                                                                VerticalAlignment="Bottom"
+                                                                Padding="10,6"
+                                                                Background="#FEE2E2"
+                                                                Foreground="#991B1B"
+                                                                BorderBrush="#FCA5A5" />
+                                                    </Grid>
+
+                                                    <!-- Row 2: Model ID (editable), Filter, Catalog Picker, Fetch -->
+                                                    <Grid Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1.5*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="1*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="1.7*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <StackPanel Grid.Column="0">
+                                                            <TextBlock Text="Model ID (type directly or pick from catalog)" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBox Text="{Binding ModelId, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Padding="6,5"
+                                                                     FontFamily="Consolas"
+                                                                     ToolTip="Exact remote model ID, e.g. google/gemini-2.5-flash" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2">
+                                                            <TextBlock Text="Filter catalog" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <TextBox Text="{Binding ModelFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Padding="6,5"
+                                                                     ToolTip="Type e.g. gemini, claude, qwen, or vision to filter fetched models." />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="4">
+                                                            <TextBlock Text="Pick from fetched catalog" FontSize="11" Foreground="#475569" Margin="0,0,0,2" />
+                                                            <ComboBox ItemsSource="{Binding FilteredCatalogModels}"
+                                                                      SelectedItem="{Binding SelectedCatalogModel, Mode=TwoWay}"
+                                                                      DisplayMemberPath="PickerLabel"
+                                                                      Padding="6,5" />
+                                                        </StackPanel>
+
+                                                        <Button Grid.Column="6"
+                                                                Content="Fetch"
+                                                                Command="{Binding FetchModelsCommand}"
+                                                                VerticalAlignment="Bottom"
+                                                                Padding="12,6"
+                                                                Background="#0F766E"
+                                                                Foreground="White"
+                                                                BorderThickness="0"
+                                                                FontWeight="SemiBold"
+                                                                ToolTip="Query GET /models from this endpoint to browse and verify models." />
+                                                    </Grid>
+
+                                                    <!-- Row 3: Per-row status -->
+                                                    <TextBlock Text="{Binding StatusText}"
+                                                               FontSize="11"
+                                                               Foreground="#475569"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <TextBlock Text="No network models configured yet. Click '+ Add Network Model' above to add an OpenRouter or other OpenAI-compatible remote model."
+                                           Foreground="#64748B"
+                                           FontSize="12"
+                                           FontStyle="Italic">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding NetworkModels.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
                         </Border>
 
                         <!-- Module 2 Variety Presets (User-Configurable) -->

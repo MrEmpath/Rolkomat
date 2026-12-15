@@ -1,5 +1,6 @@
 using System.Windows;
 using Rollkomat.App.Views;
+using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain.Export;
 
 namespace Rollkomat.App.Services;
@@ -9,11 +10,21 @@ namespace Rollkomat.App.Services;
 /// </summary>
 public sealed class WpfModule2DialogService : IModule2DialogService
 {
-    public bool ConfirmAnalyzeMissingClips(int missingCount, string preferredModule1Model)
+    public bool ConfirmAnalyzeMissingClips(int missingCount, string preferredModule1Model, bool isOnlineModel = false)
     {
-        string modelNote = string.IsNullOrWhiteSpace(preferredModule1Model)
-            ? "(configure Module 1 Preferred Model in LM Studio Settings first)"
-            : $"using Module 1 model '{preferredModule1Model}' (Model Guard will auto-switch LM Studio if needed)";
+        string modelNote;
+        if (string.IsNullOrWhiteSpace(preferredModule1Model))
+        {
+            modelNote = "(configure Module 1 Preferred Model in AI Settings first)";
+        }
+        else if (isOnlineModel)
+        {
+            modelNote = $"using online Module 1 model '{preferredModule1Model}'";
+        }
+        else
+        {
+            modelNote = $"using local Module 1 model '{preferredModule1Model}' (Model Guard will auto-switch LM Studio if needed)";
+        }
 
         string message =
             $"Added {missingCount} video clip(s) without a Module 1 analysis sidecar (.rollkomat.json).\n" +
@@ -21,6 +32,22 @@ public sealed class WpfModule2DialogService : IModule2DialogService
             $"Run non-destructive Module 1 analysis on these {missingCount} clip(s) now {modelNote}?";
 
         return ShowYesNo("Analyze Missing Video Clips?", message, MessageBoxImage.Question);
+    }
+
+    public bool ConfirmOnlineModelUsage(string operationName, ResolvedAiEndpoint endpoint, string dataDescription)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+
+        string message =
+            $"You are about to run '{operationName}' using an ONLINE network model:\n\n" +
+            $"  Model: {endpoint.DisplayLabel}\n" +
+            $"  Model ID: {endpoint.ModelId}\n" +
+            $"  Endpoint: {endpoint.BaseUrl}\n\n" +
+            $"Data sent to the remote server: {dataDescription}.\n" +
+            $"Original source video/audio files on disk remain strictly read-only and are never modified.\n\n" +
+            $"Do you want to continue sending this data online? Click 'No' to abort.";
+
+        return ShowYesNo("Online AI Model — Confirm Data Transmission", message, MessageBoxImage.Warning);
     }
 
     public bool ConfirmMustIncludeOverflow(int mustIncludeCount, int availableSlots, double targetDurationSeconds)

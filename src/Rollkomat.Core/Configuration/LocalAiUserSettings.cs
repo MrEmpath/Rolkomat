@@ -16,7 +16,10 @@ public sealed record LocalAiUserSettings(
     string FrameAnalysisMasterPrompt = "",
     string ClipSummaryMasterPrompt = "",
     string ReelAssemblyMasterPrompt = "",
-    IReadOnlyList<ReelVarietyPreset>? VarietyPresets = null)
+    IReadOnlyList<ReelVarietyPreset>? VarietyPresets = null,
+    IReadOnlyList<NetworkModelProfile>? NetworkModels = null,
+    string Module1NetworkProfileId = "",
+    string Module2NetworkProfileId = "")
 {
     /// <summary>
     /// True when a non-whitespace Bearer token is configured and should be sent as an Authorization header.
@@ -24,18 +27,102 @@ public sealed record LocalAiUserSettings(
     public bool HasBearerToken => !string.IsNullOrWhiteSpace(ApiBearerToken);
 
     /// <summary>
-    /// Preferred model ID for Module 1 (Video Analysis / Vision).
+    /// Manually added remote/network OpenAI-compatible model profiles (empty when none configured).
     /// </summary>
-    public string EffectiveModule1ModelId => ModelId?.Trim() ?? string.Empty;
+    public IReadOnlyList<NetworkModelProfile> EffectiveNetworkModels =>
+        NetworkModels ?? Array.Empty<NetworkModelProfile>();
 
     /// <summary>
-    /// Preferred model ID for Module 2 (Reel Assembly / Text LLM).
-    /// Falls back to <see cref="EffectiveModule1ModelId"/> when left blank.
+    /// Preferred model ID for Module 1 (Video Analysis / Vision), resolving online profile when selected.
     /// </summary>
-    public string EffectiveModule2ModelId =>
-        !string.IsNullOrWhiteSpace(Module2ModelId)
-            ? Module2ModelId.Trim()
-            : EffectiveModule1ModelId;
+    public string EffectiveModule1ModelId => ResolveModule1Endpoint().ModelId;
+
+    /// <summary>
+    /// Preferred model ID for Module 2 (Reel Assembly / Text LLM), resolving online profile when selected
+    /// and falling back to Module 1 (including its online endpoint/token) when left blank.
+    /// </summary>
+    public string EffectiveModule2ModelId => ResolveModule2Endpoint().ModelId;
+
+    /// <summary>
+    /// Resolves the active execution endpoint (local LM Studio or online network profile) for Module 1.
+    /// </summary>
+    public ResolvedAiEndpoint ResolveModule1Endpoint()
+    {
+        if (!string.IsNullOrWhiteSpace(Module1NetworkProfileId))
+        {
+            NetworkModelProfile? profile = FindNetworkProfile(Module1NetworkProfileId);
+            if (profile is not null)
+            {
+                return new ResolvedAiEndpoint(
+                    BaseUrl: profile.BaseUrl?.Trim() ?? string.Empty,
+                    ApiBearerToken: profile.ApiBearerToken?.Trim() ?? string.Empty,
+                    ModelId: profile.ModelId?.Trim() ?? string.Empty,
+                    IsOnline: true,
+                    DisplayLabel: profile.DropdownDisplayName,
+                    NetworkProfileId: profile.Id);
+            }
+        }
+
+        string localModel = ModelId?.Trim() ?? string.Empty;
+        return new ResolvedAiEndpoint(
+            BaseUrl: BaseUrl?.Trim() ?? string.Empty,
+            ApiBearerToken: ApiBearerToken?.Trim() ?? string.Empty,
+            ModelId: localModel,
+            IsOnline: false,
+            DisplayLabel: string.IsNullOrWhiteSpace(localModel) ? "(not set)" : $"[LM Studio] {localModel}",
+            NetworkProfileId: null);
+    }
+
+    /// <summary>
+    /// Resolves the active execution endpoint (local LM Studio or online network profile) for Module 2.
+    /// Falls back to Module 1 (preserving its local or online endpoint) when no Module 2 model is configured.
+    /// </summary>
+    public ResolvedAiEndpoint ResolveModule2Endpoint()
+    {
+        if (!string.IsNullOrWhiteSpace(Module2NetworkProfileId))
+        {
+            NetworkModelProfile? profile = FindNetworkProfile(Module2NetworkProfileId);
+            if (profile is not null)
+            {
+                return new ResolvedAiEndpoint(
+                    BaseUrl: profile.BaseUrl?.Trim() ?? string.Empty,
+                    ApiBearerToken: profile.ApiBearerToken?.Trim() ?? string.Empty,
+                    ModelId: profile.ModelId?.Trim() ?? string.Empty,
+                    IsOnline: true,
+                    DisplayLabel: profile.DropdownDisplayName,
+                    NetworkProfileId: profile.Id);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(Module2ModelId))
+        {
+            string localModel = Module2ModelId.Trim();
+            return new ResolvedAiEndpoint(
+                BaseUrl: BaseUrl?.Trim() ?? string.Empty,
+                ApiBearerToken: ApiBearerToken?.Trim() ?? string.Empty,
+                ModelId: localModel,
+                IsOnline: false,
+                DisplayLabel: $"[LM Studio] {localModel}",
+                NetworkProfileId: null);
+        }
+
+        return ResolveModule1Endpoint();
+    }
+
+    /// <summary>
+    /// Finds a configured network model profile by its unique identifier (case-insensitive).
+    /// </summary>
+    public NetworkModelProfile? FindNetworkProfile(string? profileId)
+    {
+        if (string.IsNullOrWhiteSpace(profileId))
+        {
+            return null;
+        }
+
+        string trimmed = profileId.Trim();
+        return EffectiveNetworkModels.FirstOrDefault(
+            p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Active Module 1 Frame Analysis system prompt (custom override or built-in default).

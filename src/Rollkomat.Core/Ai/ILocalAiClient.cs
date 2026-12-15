@@ -61,7 +61,27 @@ public sealed record LocalAiTextCompletion(
 }
 
 /// <summary>
-/// Contract for interacting with LM Studio or any OpenAI-compatible local AI server.
+/// Describes a model returned by a remote OpenAI-compatible /models catalog (for example, OpenRouter /api/v1/models).
+/// </summary>
+public sealed record RemoteCatalogModelInfo(
+    string Id,
+    string DisplayName,
+    bool SupportsVision)
+{
+    public string PickerLabel => SupportsVision ? $"{Id} [Vision]" : Id;
+}
+
+/// <summary>
+/// Result of querying a remote OpenAI-compatible endpoint's /models catalog.
+/// </summary>
+public sealed record RemoteEndpointCheckResult(
+    bool IsSuccess,
+    IReadOnlyList<RemoteCatalogModelInfo> CatalogModels,
+    string Message,
+    int? StatusCode = null);
+
+/// <summary>
+/// Contract for interacting with LM Studio or any OpenAI-compatible local or remote AI server.
 /// </summary>
 public interface ILocalAiClient
 {
@@ -71,6 +91,15 @@ public interface ILocalAiClient
     /// </summary>
     Task<LocalAiConnectionResult> TestConnectionAndListModelsAsync(
         LocalAiUserSettings settings,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Queries a remote OpenAI-compatible endpoint's /models catalog (for example, OpenRouter /api/v1/models)
+    /// without invoking LM Studio native model management endpoints or consuming inference tokens.
+    /// </summary>
+    Task<RemoteEndpointCheckResult> QueryRemoteModelsAsync(
+        string baseUrl,
+        string apiBearerToken,
         CancellationToken cancellationToken);
 
     /// <summary>

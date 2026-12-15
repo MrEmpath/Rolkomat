@@ -47,26 +47,27 @@ Skrypt sprawdzi (lub zainstaluje przez `winget`) pakiet **FFmpeg/FFprobe** oraz 
 
 ---
 
-## 3. Zakładka `LM Studio Settings` — konfiguracja i ochrona VRAM
+## 3. Zakładka `AI & Model Settings` — LM Studio, modele sieciowe i ochrona VRAM
 
-W zakładce **LM Studio Settings** konfigurujesz połączenie z lokalnym AI:
+W zakładce **AI & Model Settings** konfigurujesz połączenie z lokalnym serwerem LM Studio oraz opcjonalne zdalne modele sieciowe kompatybilne z OpenAI (np. **OpenRouter**):
 
-- **Base URL:** Adres lokalnego serwera, domyślnie `http://localhost:1234/v1` (możesz też podać `http://127.0.0.1:1234`).
-- **API Bearer Token (opcjonalny):** Jeśli włączyłeś autoryzację tokenem w LM Studio, wklej go tutaj. Token jest zapisywany **poza repozytorium Git** w pliku `%LocalAppData%\Rollkomat\local-settings.json` i szyfrowany systemowym mechanizmem **Windows DPAPI** (tylko dla Twojego konta Windows). Jeśli LM Studio nie wymaga tokena, zostaw pole puste.
-- **Test Connection & Load Models:** Łączy się z LM Studio (`GET /api/v1/models` z zapasowym `GET /v1/models`) i pobiera listę wszystkich zainstalowanych modeli.
-- **Preferred Model — Module 1 (Vision) & Module 2 (Text):** Wybierasz osobne modele dla skanowania wideo i układania rolki. Jeśli pole Modułu 2 jest puste, Rollkomat użyje modelu z Modułu 1.
+- **Base URL (LM Studio):** Adres lokalnego serwera, domyślnie `http://localhost:1234/v1` (możesz też podać `http://127.0.0.1:1234`).
+- **LM Studio API Bearer Token (opcjonalny):** Jeśli włączyłeś autoryzację tokenem w LM Studio, wklej go tutaj. Token jest zapisywany **poza repozytorium Git** w pliku `%LocalAppData%\Rollkomat\local-settings.json` i szyfrowany systemowym mechanizmem **Windows DPAPI** (tylko dla Twojego konta Windows). Jeśli LM Studio nie wymaga tokena, zostaw pole puste.
+- **Automatyczne odświeżanie przy starcie i przycisk `↻ Refresh Models`:** Po uruchomieniu Rollkomat cicho pobiera w tle pełną listę lokalnych modeli z LM Studio (`GET /api/v1/models` z zapasowym `GET /v1/models`) oraz weryfikuje skonfigurowane modele sieciowe — bez blokowania okna i bez nadpisywania zapisanych domyślnych modeli. Jeśli LM Studio było wyłączone podczas startu, kliknij **`↻ Refresh Models (LM Studio + Network)`** po jego uruchomieniu.
+- **Preferred Model — Module 1 (Vision) & Module 2 (Text):** Obie listy rozwijane wyświetlają wszystkie lokalne modele `[LM Studio]` oraz wyłącznie ręcznie dodane przez Ciebie modele sieciowe `[Online]`. Jeśli dla Modułu 2 wybrano **(Use Module 1 model as fallback)**, dziedziczy on model, adres i token Modułu 1.
+- **Network Models (`+ Add Network Model`):** Pozwala dodawać niezależne profile modeli sieciowych (np. OpenRouter `https://openrouter.ai/api/v1` lub dowolne API OpenAI-compatible). Każdy wiersz ma własną opcjonalną **Nazwę (Label)**, **Base URL**, osobno szyfrowany przez DPAPI **API Token** oraz **Model ID**. Kliknij **`Fetch`** przy wierszu (lub globalne **`↻ Refresh Models`**), aby pobrać katalog `/models` z tego adresu, wpisz fragment nazwy w **Filter catalog** (np. `gemini`, `claude`, `vision`), aby szybko zawęzić listę OpenRoutera (`[Vision]` oznacza modele obsługujące obrazy), i wybierz model z listy albo wpisz `Model ID` ręcznie.
 - **Check Python / pyaaf2:** Weryfikuje, czy lokalny mostek `tools/aaf_bridge.py` może generować pliki AAF.
 - **Master Skill Prompts:** Trzy edytowalne pola z instrukcjami systemowymi AI (szczegółowo opisane w Rozdziale 7) oraz przyciski **Reset to Default**.
-- **Save Settings & Master Prompts:** Zapisuje ustawienia lokalnie w `%LocalAppData%\Rollkomat\local-settings.json`.
+- **Save Settings & Master Prompts:** Zapisuje konfigurację lokalną i sieciową w `%LocalAppData%\Rollkomat\local-settings.json`.
 
-### Jak działa Model Guard (ochrona pamięci karty graficznej)?
+### Jak działa Model Guard i ochrona przy modelach sieciowych?
 
-Przed każdym uruchomieniem Modułu 1 lub Modułu 2 Rollkomat uruchamia automatyczny mechanizm **Model Guard**:
-1. Pyta LM Studio (`/api/v1/models`), jakie modele są aktualnie załadowane w pamięci GPU (VRAM).
-2. Jeśli załadowany jest inny model niż ten wybrany dla bieżącego modułu, Rollkomat **automatycznie go wyładowuje** (`/api/v1/models/unload`), zwalniając pamięć VRAM.
-3. Następnie **automatycznie ładuje** właściwy model (`/api/v1/models/load`).
-
-Dzięki temu nawet na kartach z 12 GB VRAM możesz bezpiecznie używać dużego modelu Vision w Module 1 oraz innego dużego modelu tekstowego w Module 2 bez ręcznego przełączania ich w LM Studio.
+- **Lokalne modele `[LM Studio]` (ochrona VRAM):** Przed każdym uruchomieniem Modułu 1 lub Modułu 2 Rollkomat uruchamia automatyczny mechanizm **Model Guard**:
+  1. Pyta LM Studio (`/api/v1/models`), jakie modele są aktualnie załadowane w pamięci GPU (VRAM).
+  2. Jeśli załadowany jest inny model niż ten wybrany dla bieżącego modułu, Rollkomat **automatycznie go wyładowuje** (`/api/v1/models/unload`), zwalniając pamięć VRAM.
+  3. Następnie **automatycznie ładuje** właściwy model (`/api/v1/models/load`).
+  Dzięki temu nawet na kartach z 12 GB VRAM możesz bezpiecznie używać dużego modelu Vision w Module 1 oraz innego dużego modelu tekstowego w Module 2 bez ręcznego przełączania ich w LM Studio.
+- **Modele sieciowe `[Online]`:** Mechanizm Model Guard jest **automatycznie pomijany**. Przed uruchomieniem skanowania w Module 1, analizy brakujących klipów na żądanie lub generowania/regeneracji rolki w Module 2 na modelu `[Online]`, Rollkomat wyświetla **okno potwierdzenia z możliwością przerwania**, informujące o docelowym modelu, adresie i zakresie wysyłanych danych (pomniejszone klatki JPEG w Module 1; tekstowe metadane `.rollkomat.json` w Module 2 — oryginalne pliki wideo/audio nigdy nie są wysyłane ani modyfikowane).
 
 ---
 
