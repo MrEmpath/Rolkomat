@@ -95,6 +95,59 @@ public enum StillImagePlacement
 }
 
 /// <summary>
+/// Controls how Module 2 draws candidate assets from the workspace during slot-by-slot iterative reel assembly.
+/// </summary>
+public enum ReelSelectionMode
+{
+    /// <summary>
+    /// Draws 1 random scanned asset per LLM query and asks whether it matches the prompt (re-drawing on mismatch).
+    /// </summary>
+    SingleClipIterative = 0,
+
+    /// <summary>
+    /// Draws a small random mini-pool of scanned assets per slot so the LLM picks the best match in a single short query.
+    /// </summary>
+    MiniPoolIterative = 1
+}
+
+/// <summary>
+/// Identifies one of the 4 user-configurable Module 2 variety presets stored in LM Studio Settings.
+/// </summary>
+public enum ReelVarietyLevel
+{
+    Preset1Low = 0,
+    Preset2Balanced = 1,
+    Preset3High = 2,
+    Preset4Experimental = 3
+}
+
+/// <summary>
+/// Controls how fallback or unpinned video slice start points (source_in) are chosen within a clip.
+/// </summary>
+public enum SourceSliceSelectionPolicy
+{
+    /// <summary>
+    /// Always centers around the single sharpest analyzed frame.
+    /// </summary>
+    SharpestOnly = 0,
+
+    /// <summary>
+    /// Randomly picks among the top 3 sharpest analyzed frames.
+    /// </summary>
+    TopThreeSharp = 1,
+
+    /// <summary>
+    /// Randomly picks among all analyzed frames with sharpness >= 3 (or all frames if none qualify).
+    /// </summary>
+    WidePool = 2,
+
+    /// <summary>
+    /// Randomly picks any valid non-overlapping start timestamp across the clip duration.
+    /// </summary>
+    FullRandom = 3
+}
+
+/// <summary>
 /// Helper utilities mapping <see cref="SupportedFrameRate"/>, <see cref="VideoResolutionPreset"/>,
 /// and <see cref="ReelOrientation"/> to exact VEGAS Pro 19 / FFmpeg values and user-friendly labels.
 /// </summary>
@@ -188,4 +241,26 @@ public static class ReelFormatCatalog
         orientation == ReelOrientation.Portrait9x16
             ? (540, 960)
             : (960, 540);
+
+    /// <summary>
+    /// Returns a human-readable display string for iterative selection modes.
+    /// </summary>
+    public static string GetSelectionModeDisplayName(ReelSelectionMode mode) => mode switch
+    {
+        ReelSelectionMode.SingleClipIterative => "Single-Clip Iterative (1 random clip/query)",
+        ReelSelectionMode.MiniPoolIterative => "Mini-Pool Iterative (random mini-pool/slot)",
+        _ => "Mini-Pool Iterative (random mini-pool/slot)"
+    };
+
+    /// <summary>
+    /// Returns a human-readable display string for source-slice selection policies.
+    /// </summary>
+    public static string GetSlicePolicyDisplayName(SourceSliceSelectionPolicy policy) => policy switch
+    {
+        SourceSliceSelectionPolicy.SharpestOnly => "Sharpest frame",
+        SourceSliceSelectionPolicy.TopThreeSharp => "Top 3 sharp frames",
+        SourceSliceSelectionPolicy.WidePool => "Wide usable frames",
+        SourceSliceSelectionPolicy.FullRandom => "Full random range",
+        _ => "Top 3 sharp frames"
+    };
 }

@@ -1,10 +1,11 @@
 using Rollkomat.Core.Ai;
+using Rollkomat.Core.Domain.Assembly;
 
 namespace Rollkomat.Core.Configuration;
 
 /// <summary>
 /// Runtime user settings for connecting to LM Studio (or another OpenAI-compatible local server),
-/// configuring preferred models per module, and optionally customizing Master Skill system prompts.
+/// configuring preferred models per module, customizing Master Skill system prompts, and tuning Module 2 variety presets.
 /// Stored outside Git in %LocalAppData%\Rollkomat\local-settings.json with DPAPI-encrypted token protection.
 /// </summary>
 public sealed record LocalAiUserSettings(
@@ -14,7 +15,8 @@ public sealed record LocalAiUserSettings(
     string Module2ModelId = "",
     string FrameAnalysisMasterPrompt = "",
     string ClipSummaryMasterPrompt = "",
-    string ReelAssemblyMasterPrompt = "")
+    string ReelAssemblyMasterPrompt = "",
+    IReadOnlyList<ReelVarietyPreset>? VarietyPresets = null)
 {
     /// <summary>
     /// True when a non-whitespace Bearer token is configured and should be sent as an Authorization header.
@@ -58,4 +60,19 @@ public sealed record LocalAiUserSettings(
         !string.IsNullOrWhiteSpace(ReelAssemblyMasterPrompt)
             ? ReelAssemblyMasterPrompt.Trim()
             : MasterSkillPrompts.ReelAssemblySystemPrompt;
+
+    /// <summary>
+    /// Effective ordered list of all 4 Module 2 variety presets (user overrides merged with built-in defaults).
+    /// </summary>
+    public IReadOnlyList<ReelVarietyPreset> EffectiveVarietyPresets =>
+        ReelVarietyPresetDefaults.NormalizeOrDefault(VarietyPresets);
+
+    /// <summary>
+    /// Returns the configured variety preset matching <paramref name="level"/>.
+    /// </summary>
+    public ReelVarietyPreset GetVarietyPreset(ReelVarietyLevel level)
+    {
+        IReadOnlyList<ReelVarietyPreset> presets = EffectiveVarietyPresets;
+        return presets.FirstOrDefault(p => p.Level == level) ?? presets[0];
+    }
 }

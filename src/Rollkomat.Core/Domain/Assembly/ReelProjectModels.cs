@@ -87,6 +87,67 @@ public sealed record ReelProjectDocument(
 }
 
 /// <summary>
+/// Structured diagnostic entry recording a defective file or per-slot local AI failure during Module 2 assembly or preview rendering.
+/// </summary>
+public sealed record AssemblyDefectRecord(
+    string Stage,
+    string AssetDisplayName,
+    string AssetFilePath,
+    bool IsMustInclude,
+    bool IsLocked,
+    string Reason,
+    bool WasAutoSubstituted,
+    string? SubstitutedWithDisplayName = null)
+{
+    /// <summary>
+    /// Formats a single-line human-readable and copyable diagnostic entry.
+    /// </summary>
+    public string ToDiagnosticLine()
+    {
+        string flags = (IsMustInclude, IsLocked) switch
+        {
+            (true, true) => " [MUST-INCLUDE, LOCKED]",
+            (true, false) => " [MUST-INCLUDE]",
+            (false, true) => " [LOCKED]",
+            _ => string.Empty
+        };
+
+        string action = WasAutoSubstituted
+            ? (string.IsNullOrWhiteSpace(SubstitutedWithDisplayName)
+                ? " -> Auto-substituted with another scanned clip."
+                : $" -> Auto-substituted with '{SubstitutedWithDisplayName}'.")
+            : " -> Operation aborted.";
+
+        string pathPart = string.IsNullOrWhiteSpace(AssetFilePath) ? "(no file path)" : AssetFilePath;
+        return $"[{Stage}]{flags} {AssetDisplayName} ({pathPart}) | Reason: {Reason}{action}";
+    }
+}
+
+/// <summary>
+/// Exception thrown when Module 2 reel assembly aborts due to a defective Must-include/Locked asset,
+/// exhausted healthy workspace clips, or an unreachable/unhealthy LM Studio server.
+/// Carries a full copyable diagnostic report and structured defect records for user inspection.
+/// </summary>
+public sealed class ReelAssemblyFaultException : InvalidOperationException
+{
+    public ReelAssemblyFaultException(
+        string message,
+        string fullDiagnosticReport,
+        IReadOnlyList<AssemblyDefectRecord> defects,
+        bool isLmStudioOffline = false)
+        : base(message)
+    {
+        FullDiagnosticReport = fullDiagnosticReport ?? message;
+        Defects = defects ?? Array.Empty<AssemblyDefectRecord>();
+        IsLmStudioOffline = isLmStudioOffline;
+    }
+
+    public string FullDiagnosticReport { get; }
+    public IReadOnlyList<AssemblyDefectRecord> Defects { get; }
+    public bool IsLmStudioOffline { get; }
+}
+
+/// <summary>
 /// Input payload for executing Module 2 timeline generation or selective unlocked-slot regeneration.
 /// </summary>
 public sealed record ReelAssemblyRequest(
@@ -108,7 +169,12 @@ public sealed record ReelAssemblyRequest(
     IReadOnlyList<LoadedWorkspaceAsset> ReadyAssets,
     IReadOnlyList<TimelineSlot>? ExistingSlots = null,
     bool RegenerateUnlockedOnly = false,
-    bool AllowMustIncludeOverflow = false);
+    bool AllowMustIncludeOverflow = false,
+    ReelSelectionMode SelectionMode = ReelSelectionMode.MiniPoolIterative,
+    ReelVarietyLevel VarietyLevel = ReelVarietyLevel.Preset2Balanced,
+    int? RandomSeed = null,
+    IReadOnlySet<string>? PreviouslyUsedAssetPaths = null,
+    IReadOnlyList<LoadedWorkspaceAsset>? AllWorkspaceAssets = null);
 
 /// <summary>
 /// Pre-flight capacity analysis used to detect Must-include overflow or short-clip cadence conflicts.
@@ -131,7 +197,10 @@ public sealed record ReelAssemblyResult(
     IReadOnlyList<TimelineSlot> Slots,
     string ModelUsed,
     bool ModelWasSwitched,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    int SeedUsed = 0,
+    IReadOnlyList<AssemblyDefectRecord>? Defects = null,
+    string? DiagnosticReport = null);
 
 /// <summary>
 /// Real-time status/progress update emitted during Module 2 assembly or FFmpeg preview rendering.

@@ -92,7 +92,8 @@ public sealed class LocalAiSettingsStore
                 Module2ModelId: module2ModelId,
                 FrameAnalysisMasterPrompt: persisted.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
                 ClipSummaryMasterPrompt: persisted.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
-                ReelAssemblyMasterPrompt: persisted.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty);
+                ReelAssemblyMasterPrompt: persisted.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty,
+                VarietyPresets: ReelVarietyPresetDefaults.NormalizeOrDefault(persisted.VarietyPresets));
         }
         catch (Exception)
         {
@@ -125,7 +126,8 @@ public sealed class LocalAiSettingsStore
             ProtectedApiBearerToken = protectedToken,
             FrameAnalysisMasterPrompt = settings.FrameAnalysisMasterPrompt?.Trim() ?? string.Empty,
             ClipSummaryMasterPrompt = settings.ClipSummaryMasterPrompt?.Trim() ?? string.Empty,
-            ReelAssemblyMasterPrompt = settings.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty
+            ReelAssemblyMasterPrompt = settings.ReelAssemblyMasterPrompt?.Trim() ?? string.Empty,
+            VarietyPresets = settings.EffectiveVarietyPresets.ToList()
         };
 
         string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -161,5 +163,6 @@ public sealed class LocalAiSettingsStore
         public string FrameAnalysisMasterPrompt { get; set; } = string.Empty;
         public string ClipSummaryMasterPrompt { get; set; } = string.Empty;
         public string ReelAssemblyMasterPrompt { get; set; } = string.Empty;
+        public List<ReelVarietyPreset>? VarietyPresets { get; set; }
     }
 }

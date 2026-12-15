@@ -388,24 +388,60 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         CancellationToken cancellationToken,
         string? modelIdOverride = null)
     {
+        LocalAiTextCompletion completion = await CompleteTextWithMetadataAsync(
+            settings,
+            systemPrompt,
+            userMessage,
+            temperature: 0.2,
+            cancellationToken,
+            modelIdOverride,
+            seed: null);
+
+        return completion.Content;
+    }
+
+    /// <inheritdoc />
+    public async Task<LocalAiTextCompletion> CompleteTextWithMetadataAsync(
+        LocalAiUserSettings settings,
+        string systemPrompt,
+        string userMessage,
+        double temperature,
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null,
+        int? seed = null)
+    {
         ArgumentNullException.ThrowIfNull(settings);
 
         string activeModel = !string.IsNullOrWhiteSpace(modelIdOverride)
             ? modelIdOverride.Trim()
             : settings.EffectiveModule1ModelId;
 
-        object payload = new
-        {
-            model = activeModel,
-            temperature = 0.2,
-            messages = new object[]
-            {
-                new { role = "system", content = systemPrompt },
-                new { role = "user", content = userMessage }
-            }
-        };
+        double safeTemp = double.IsFinite(temperature)
+            ? Math.Clamp(Math.Round(temperature, 2), ReelVarietyPreset.MinTemperature, ReelVarietyPreset.MaxTemperature)
+            : 0.2;
 
-        return await SendChatCompletionAsync(settings, payload, cancellationToken);
+        object[] messages =
+        [
+            new { role = "system", content = systemPrompt },
+            new { role = "user", content = userMessage }
+        ];
+
+        object payload = seed.HasValue
+            ? new
+            {
+                model = activeModel,
+                temperature = safeTemp,
+                seed = seed.Value,
+                messages
+            }
+            : new
+            {
+                model = activeModel,
+                temperature = safeTemp,
+                messages
+            };
+
+        return await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken);
     }
 
     private async Task<NativeModelsQueryResult> QueryNativeModelsAsync(
@@ -596,6 +632,15 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         object payload,
         CancellationToken cancellationToken)
     {
+        LocalAiTextCompletion completion = await SendChatCompletionWithMetadataAsync(settings, payload, cancellationToken);
+        return completion.Content;
+    }
+
+    private async Task<LocalAiTextCompletion> SendChatCompletionWithMetadataAsync(
+        LocalAiUserSettings settings,
+        object payload,
+        CancellationToken cancellationToken)
+    {
         Uri endpoint = BuildEndpointUri(settings.BaseUrl, "chat/completions");
         string jsonPayload = JsonSerializer.Serialize(payload);
 
@@ -636,7 +681,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
                     $"Local AI server returned HTTP {(int)response.StatusCode}: {Truncate(responseBody, 300)}");
             }
 
-            return ExtractAssistantContent(responseBody);
+            return ExtractAssistantCompletion(responseBody);
         }
     }
 
@@ -871,7 +916,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         }
     }
 
-    private static string ExtractAssistantContent(string responseBody)
+    private static LocalAiTextCompletion ExtractAssistantCompletion(string responseBody)
     {
         using JsonDocument doc = JsonDocument.Parse(responseBody);
         if (!doc.RootElement.TryGetProperty("choices", out JsonElement choices) ||
@@ -882,6 +927,8 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
         }
 
         JsonElement firstChoice = choices[0];
+        string? finishReason = ReadStringProperty(firstChoice, "finish_reason");
+
         if (!firstChoice.TryGetProperty("message", out JsonElement message) ||
             !message.TryGetProperty("content", out JsonElement content))
         {
@@ -890,7 +937,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
 
         if (content.ValueKind == JsonValueKind.String)
         {
-            return content.GetString() ?? string.Empty;
+            return new LocalAiTextCompletion(content.GetString() ?? string.Empty, finishReason);
         }
 
         // Some OpenAI-compatible servers return structured content arrays of text parts.
@@ -905,7 +952,7 @@ public sealed class OpenAiCompatibleLocalAiClient : ILocalAiClient
                 }
             }
 
-            return builder.ToString().Trim();
+            return new LocalAiTextCompletion(builder.ToString().Trim(), finishReason);
         }
 
         throw new InvalidOperationException("Local AI response 'message.content' has an unsupported format.");

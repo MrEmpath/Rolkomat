@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Windows;
 using System.Windows.Input;
 using Microsoft.Win32;
 using Rollkomat.App.Services;
@@ -31,6 +33,16 @@ public sealed record CutCadenceOption(CutCadenceMode Value, string DisplayName);
 /// Display wrapper for ExportFormat entries in WPF ComboBox bindings.
 /// </summary>
 public sealed record ExportFormatOption(ExportFormat Value, string DisplayName);
+
+/// <summary>
+/// Display wrapper for ReelSelectionMode entries in WPF ComboBox bindings.
+/// </summary>
+public sealed record SelectionModeOption(ReelSelectionMode Value, string DisplayName);
+
+/// <summary>
+/// Display wrapper for user-configured Module 2 Variety Presets in WPF ComboBox bindings.
+/// </summary>
+public sealed record VarietyPresetOption(ReelVarietyLevel Level, string DisplayName, string ParameterSummary);
 
 /// <summary>
 /// ViewModel for the Module 2: Reel Builder workspace (Stage 2A &amp; Stage 2B):
@@ -73,11 +85,15 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly AsyncRelayCommand _loadProjectCommand;
     private readonly AsyncRelayCommand _exportTimelineCommand;
     private readonly RelayCommand<TimelineSlotItemViewModel> _removeSlotCommand;
+    private readonly RelayCommand _copyStatusCommand;
+    private readonly RelayCommand _copyActivityLogCommand;
 
     private CancellationTokenSource? _operationCts;
     private readonly List<string> _pendingPreviewCleanupDirs = [];
+    private readonly HashSet<string> _lastRunAssetPaths = new(StringComparer.OrdinalIgnoreCase);
     private string? _activePreviewTempDir;
     private string? _activePreviewVideoPath;
+    private string? _lastDiagnosticReport;
     private double? _probedAudioDurationSeconds;
     private double? _detectedBpmValue;
     private bool _isBusy;
@@ -100,6 +116,12 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private string _manualBpmText = string.Empty;
     private string _beatOffsetText = "0";
     private CutCadenceOption _selectedCutCadenceOption;
+
+    // --- Iterative Selection & Variety ---
+    private SelectionModeOption _selectedSelectionModeOption;
+    private VarietyPresetOption _selectedVarietyPresetOption;
+    private string _randomSeedInputText = string.Empty;
+    private string _lastUsedSeedText = "Auto";
 
     // --- Prompt, Preview & Status ---
     private string _assemblyPrompt = "Assemble an engaging, sharp reel matching the music rhythm with smooth pacing and dynamic highlights.";
@@ -161,6 +183,20 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             .ToArray();
         _selectedCutCadenceOption = AvailableCutCadences.First(o => o.Value == CutCadenceMode.AiAdaptive);
 
+        AvailableSelectionModes =
+        [
+            new SelectionModeOption(ReelSelectionMode.MiniPoolIterative, ReelFormatCatalog.GetSelectionModeDisplayName(ReelSelectionMode.MiniPoolIterative)),
+            new SelectionModeOption(ReelSelectionMode.SingleClipIterative, ReelFormatCatalog.GetSelectionModeDisplayName(ReelSelectionMode.SingleClipIterative))
+        ];
+        _selectedSelectionModeOption = AvailableSelectionModes[0];
+
+        AvailableVarietyPresets = [];
+        _selectedVarietyPresetOption = new VarietyPresetOption(
+            ReelVarietyLevel.Preset2Balanced,
+            "Level 2 - Balanced",
+            string.Empty);
+        RefreshVarietyPresetOptions(ReelVarietyLevel.Preset2Balanced);
+
         _addFilesCommand = new AsyncRelayCommand(AddFilesAsync, CanRunWhenIdle, HandleCommandError);
         _addFolderCommand = new AsyncRelayCommand(AddFolderAsync, CanRunWhenIdle, HandleCommandError);
         _analyzeMissingClipsCommand = new AsyncRelayCommand(
@@ -206,6 +242,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _removeSlotCommand = new RelayCommand<TimelineSlotItemViewModel>(
             RemoveTimelineSlot,
             slot => CanRunWhenIdle() && slot is not null);
+        _copyStatusCommand = new RelayCommand(CopyStatusOrDiagnosticReport);
+        _copyActivityLogCommand = new RelayCommand(CopyActivityLog, () => ActivityLogEntries.Count > 0);
     }
 
     /// <summary>
@@ -238,6 +276,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public IReadOnlyList<FrameScalingMode> AvailableScalingModes { get; } = Enum.GetValues<FrameScalingMode>();
     public IReadOnlyList<ExportFormatOption> AvailableExportFormats { get; }
     public IReadOnlyList<CutCadenceOption> AvailableCutCadences { get; }
+    public IReadOnlyList<SelectionModeOption> AvailableSelectionModes { get; }
+    public ObservableCollection<VarietyPresetOption> AvailableVarietyPresets { get; }
 
     public bool IsBusy
     {
@@ -378,6 +418,62 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _selectedCutCadenceOption, value);
     }
 
+    public SelectionModeOption SelectedSelectionModeOption
+    {
+        get => _selectedSelectionModeOption;
+        set => SetProperty(ref _selectedSelectionModeOption, value);
+    }
+
+    public VarietyPresetOption SelectedVarietyPresetOption
+    {
+        get => _selectedVarietyPresetOption;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedVarietyPresetOption, value))
+            {
+                OnPropertyChanged(nameof(ActiveVarietyParametersSummary));
+            }
+        }
+    }
+
+    public string ActiveVarietyParametersSummary =>
+        SelectedVarietyPresetOption?.ParameterSummary ?? string.Empty;
+
+    public string RandomSeedInputText
+    {
+        get => _randomSeedInputText;
+        set => SetProperty(ref _randomSeedInputText, value);
+    }
+
+    public string LastUsedSeedText
+    {
+        get => _lastUsedSeedText;
+        private set => SetProperty(ref _lastUsedSeedText, value);
+    }
+
+    /// <summary>
+    /// Synchronizes the Reel Builder variety preset dropdown with the user's configured presets in LM Studio Settings.
+    /// </summary>
+    public void RefreshVarietyPresetOptions(ReelVarietyLevel? preferredLevel = null)
+    {
+        ReelVarietyLevel keepLevel = preferredLevel ?? _selectedVarietyPresetOption?.Level ?? ReelVarietyLevel.Preset2Balanced;
+        IReadOnlyList<ReelVarietyPreset> presets = _getCurrentAiSettings().EffectiveVarietyPresets;
+
+        AvailableVarietyPresets.Clear();
+        foreach (ReelVarietyPreset preset in presets)
+        {
+            AvailableVarietyPresets.Add(new VarietyPresetOption(
+                preset.Level,
+                preset.Name,
+                preset.FormatParameterSummary()));
+        }
+
+        VarietyPresetOption selected = AvailableVarietyPresets.FirstOrDefault(o => o.Level == keepLevel)
+                                       ?? AvailableVarietyPresets[0];
+        SelectedVarietyPresetOption = selected;
+        OnPropertyChanged(nameof(ActiveVarietyParametersSummary));
+    }
+
     public string AudioInfoSummary =>
         string.IsNullOrWhiteSpace(AudioTrackPath)
             ? "No .mp3 track loaded (reel will use target duration & manual/default BPM)."
@@ -486,6 +582,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public ICommand LoadProjectCommand => _loadProjectCommand;
     public ICommand ExportTimelineCommand => _exportTimelineCommand;
     public ICommand RemoveSlotCommand => _removeSlotCommand;
+    public ICommand CopyStatusCommand => _copyStatusCommand;
+    public ICommand CopyActivityLogCommand => _copyActivityLogCommand;
 
     /// <summary>
     /// Refreshes command enabled states whenever parent busy state (e.g. Module 1 scan) changes.
@@ -887,11 +985,12 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         ReelAssemblyRequest finalRequest = request! with { AllowMustIncludeOverflow = allowOverflow };
 
         BeginOperation();
+        _lastDiagnosticReport = null;
         bool shouldAutoRender = false;
         try
         {
             string modeLabel = regenerateUnlockedOnly ? "Regenerate Unlocked" : "Generate Reel";
-            AppendLog($"[AI] Starting '{modeLabel}' via Module 2 model '{aiSettings.EffectiveModule2ModelId}'...");
+            AppendLog($"[AI] Starting '{modeLabel}' ({SelectedSelectionModeOption.DisplayName}, {SelectedVarietyPresetOption.DisplayName}) via Module 2 model '{aiSettings.EffectiveModule2ModelId}'...");
 
             var progress = new Progress<ReelOperationProgress>(update =>
             {
@@ -910,17 +1009,48 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                 CancellationToken.None);
 
             ApplyTimelineSlots(result.Slots);
+            LastUsedSeedText = result.SeedUsed > 0
+                ? result.SeedUsed.ToString(CultureInfo.InvariantCulture)
+                : "Auto";
+
+            _lastRunAssetPaths.Clear();
+            foreach (TimelineSlot slot in result.Slots)
+            {
+                _lastRunAssetPaths.Add(Path.GetFullPath(slot.AssetFilePath.Trim()));
+            }
 
             foreach (string warning in result.Warnings)
             {
                 AppendLog($"[WARN] {warning}");
             }
 
-            StatusText = result.Warnings.Count > 0
-                ? $"Timeline generated ({result.Slots.Count} slots) using '{result.ModelUsed}' with {result.Warnings.Count} note(s). See activity log."
-                : $"Timeline generated ({result.Slots.Count} slots) using '{result.ModelUsed}'. Click 'Render Preview' to watch.";
+            _lastDiagnosticReport = result.DiagnosticReport;
+
+            int defectCount = result.Defects?.Count ?? 0;
+            if (defectCount > 0 && !string.IsNullOrWhiteSpace(result.DiagnosticReport))
+            {
+                StatusText =
+                    $"Timeline generated ({result.Slots.Count} slots, Seed: {LastUsedSeedText}) using '{result.ModelUsed}', " +
+                    $"with {defectCount} defective/problematic file(s) auto-substituted.\n{result.DiagnosticReport}";
+            }
+            else
+            {
+                StatusText = result.Warnings.Count > 0
+                    ? $"Timeline generated ({result.Slots.Count} slots, Seed: {LastUsedSeedText}) using '{result.ModelUsed}' with {result.Warnings.Count} note(s). See activity log."
+                    : $"Timeline generated ({result.Slots.Count} slots, Seed: {LastUsedSeedText}) using '{result.ModelUsed}'. Click 'Render Preview' to watch.";
+            }
 
             shouldAutoRender = AutoRenderPreview && result.Slots.Count > 0;
+        }
+        catch (ReelAssemblyFaultException faultEx)
+        {
+            _lastDiagnosticReport = faultEx.FullDiagnosticReport;
+            StatusText = $"{faultEx.Message}\n{faultEx.FullDiagnosticReport}";
+            AppendLog($"[ERROR] {faultEx.Message}");
+            foreach (AssemblyDefectRecord defect in faultEx.Defects)
+            {
+                AppendLog($"[DEFECT] {defect.ToDiagnosticLine()}");
+            }
         }
         catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
         {
@@ -952,20 +1082,29 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             return;
         }
 
-        IReadOnlyList<TimelineSlot> currentSlots = TimelineSlots.Select(s => s.Slot).ToArray();
-        var renderRequest = new PreviewRenderRequest(
+        // Validate syntax/settings first; per-slot disk/FFmpeg errors are handled inside the bounded recovery loop below.
+        var initialRequest = new PreviewRenderRequest(
             Orientation: SelectedOrientation,
             FrameRate: SelectedFrameRateOption.Value,
             ScalingMode: SelectedScalingMode,
             MuteOriginalClipAudio: MuteOriginalClipAudio,
             AudioTrackPath: string.IsNullOrWhiteSpace(AudioTrackPath) ? null : AudioTrackPath.Trim(),
             AudioStartOffsetSeconds: audioStart,
-            TimelineSlots: currentSlots);
+            TimelineSlots: TimelineSlots.Select(s => s.Slot).ToArray());
 
-        ValidationResult previewValidation = _projectValidator.ValidatePreviewRequest(renderRequest, requireExistingPaths: true);
+        ValidationResult previewValidation = _projectValidator.ValidatePreviewRequest(initialRequest, requireExistingPaths: false);
         if (!previewValidation.IsValid)
         {
             StatusText = "Cannot render preview:\n" + string.Join(Environment.NewLine, previewValidation.Errors.Select(e => $"- {e}"));
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialRequest.AudioTrackPath) && !File.Exists(initialRequest.AudioTrackPath))
+        {
+            string audioErr = $"Cannot render preview: audio track file not found on disk: '{initialRequest.AudioTrackPath}'.";
+            _lastDiagnosticReport = audioErr;
+            StatusText = audioErr;
+            AppendLog($"[ERROR] {audioErr}");
             return;
         }
 
@@ -973,25 +1112,157 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         ClearActivePreviewMedia();
 
         BeginOperation();
+        _lastDiagnosticReport = null;
         try
         {
-            AppendLog($"[PREVIEW] Rendering lightweight 540p temporary preview for {currentSlots.Count} slot(s) (source media read-only)...");
-            var progress = new Progress<ReelOperationProgress>(update =>
-            {
-                OperationProgressPercent = update.Percent;
-                StatusText = update.Message;
-            });
+            const int maxAutoSubstitutions = 5;
+            var excludedDefectivePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var previewDefects = new List<AssemblyDefectRecord>();
+            var substitutionRng = new Random();
+            double minRepeatGap = TryParseDecimalInput(MinRepeatGapText, out double parsedGap) && parsedGap >= 0.0
+                ? parsedGap
+                : 8.0;
 
-            PreviewRenderResult result = await Task.Run(
-                () => _previewRenderService.RenderPreviewAsync(renderRequest, progress, _operationCts!.Token),
-                CancellationToken.None);
+            PreviewRenderResult? result = null;
+            for (int attempt = 0; attempt <= maxAutoSubstitutions; attempt++)
+            {
+                IReadOnlyList<TimelineSlot> currentSlots = TimelineSlots.Select(s => s.Slot).ToArray();
+                var renderRequest = initialRequest with { TimelineSlots = currentSlots };
+
+                AppendLog($"[PREVIEW] Rendering lightweight 540p temporary preview for {currentSlots.Count} slot(s) (source media read-only)...");
+                var progress = new Progress<ReelOperationProgress>(update =>
+                {
+                    OperationProgressPercent = update.Percent;
+                    StatusText = update.Message;
+                });
+
+                try
+                {
+                    result = await Task.Run(
+                        () => _previewRenderService.RenderPreviewAsync(renderRequest, progress, _operationCts!.Token),
+                        CancellationToken.None);
+                    break;
+                }
+                catch (PreviewSlotRenderException slotEx)
+                {
+                    string normalizedFailedPath = Path.GetFullPath(slotEx.AssetFilePath.Trim());
+                    bool isMustInclude = WorkspaceAssets.Any(a =>
+                        a.IsMustInclude &&
+                        string.Equals(Path.GetFullPath(a.FilePath.Trim()), normalizedFailedPath, StringComparison.OrdinalIgnoreCase));
+
+                    // HARD RULE: Must-include or Locked defective files MUST abort rendering with a full copyable report.
+                    if (slotEx.IsLocked || isMustInclude)
+                    {
+                        var fatalDefect = new AssemblyDefectRecord(
+                            Stage: $"Preview Render Slot #{slotEx.SlotIndex}",
+                            AssetDisplayName: slotEx.AssetDisplayName,
+                            AssetFilePath: normalizedFailedPath,
+                            IsMustInclude: isMustInclude,
+                            IsLocked: slotEx.IsLocked,
+                            Reason: slotEx.FfmpegError,
+                            WasAutoSubstituted: false);
+                        previewDefects.Add(fatalDefect);
+
+                        string report = BuildPreviewDiagnosticReport(previewDefects);
+                        _lastDiagnosticReport = report;
+                        StatusText = $"Preview render aborted: required/locked file '{slotEx.AssetDisplayName}' failed.\n{report}";
+                        AppendLog($"[ERROR] {fatalDefect.ToDiagnosticLine()}");
+                        return;
+                    }
+
+                    excludedDefectivePaths.Add(normalizedFailedPath);
+
+                    if (attempt >= maxAutoSubstitutions)
+                    {
+                        var exhaustedDefect = new AssemblyDefectRecord(
+                            Stage: $"Preview Render Slot #{slotEx.SlotIndex}",
+                            AssetDisplayName: slotEx.AssetDisplayName,
+                            AssetFilePath: normalizedFailedPath,
+                            IsMustInclude: false,
+                            IsLocked: false,
+                            Reason: slotEx.FfmpegError,
+                            WasAutoSubstituted: false);
+                        previewDefects.Add(exhaustedDefect);
+
+                        string report = BuildPreviewDiagnosticReport(previewDefects);
+                        _lastDiagnosticReport = report;
+                        StatusText = $"Preview render aborted after {maxAutoSubstitutions} auto-substitutions.\n{report}";
+                        AppendLog($"[ERROR] {exhaustedDefect.ToDiagnosticLine()}");
+                        return;
+                    }
+
+                    // Automatically draw a healthy, already-scanned substitute clip from Workspace without prompting.
+                    TimelineSlot? replacementSlot = TryBuildPreviewSubstituteSlot(
+                        slotEx.SlotIndex,
+                        currentSlots,
+                        excludedDefectivePaths,
+                        minRepeatGap,
+                        substitutionRng);
+
+                    if (replacementSlot is null)
+                    {
+                        var noSubDefect = new AssemblyDefectRecord(
+                            Stage: $"Preview Render Slot #{slotEx.SlotIndex}",
+                            AssetDisplayName: slotEx.AssetDisplayName,
+                            AssetFilePath: normalizedFailedPath,
+                            IsMustInclude: false,
+                            IsLocked: false,
+                            Reason: $"{slotEx.FfmpegError} (No healthy scanned substitute clip available in Workspace.)",
+                            WasAutoSubstituted: false);
+                        previewDefects.Add(noSubDefect);
+
+                        string report = BuildPreviewDiagnosticReport(previewDefects);
+                        _lastDiagnosticReport = report;
+                        StatusText = $"Preview render aborted: '{slotEx.AssetDisplayName}' failed and no healthy substitute exists.\n{report}";
+                        AppendLog($"[ERROR] {noSubDefect.ToDiagnosticLine()}");
+                        return;
+                    }
+
+                    var subDefect = new AssemblyDefectRecord(
+                        Stage: $"Preview Render Slot #{slotEx.SlotIndex}",
+                        AssetDisplayName: slotEx.AssetDisplayName,
+                        AssetFilePath: normalizedFailedPath,
+                        IsMustInclude: false,
+                        IsLocked: false,
+                        Reason: slotEx.FfmpegError,
+                        WasAutoSubstituted: true,
+                        SubstitutedWithDisplayName: replacementSlot.AssetDisplayName);
+                    previewDefects.Add(subDefect);
+                    AppendLog($"[WARN] {subDefect.ToDiagnosticLine()}");
+
+                    var updatedList = currentSlots.ToList();
+                    int replaceIdx = updatedList.FindIndex(s => s.SlotIndex == slotEx.SlotIndex);
+                    if (replaceIdx >= 0)
+                    {
+                        updatedList[replaceIdx] = replacementSlot;
+                        ApplyTimelineSlots(updatedList);
+                    }
+
+                    StatusText = $"Defective file '{slotEx.AssetDisplayName}' auto-substituted with '{replacementSlot.AssetDisplayName}'. Resuming preview render...";
+                }
+            }
+
+            if (result is null)
+            {
+                return;
+            }
 
             _activePreviewTempDir = result.TempDirectoryPath;
             _activePreviewVideoPath = result.PreviewVideoPath;
             OnPropertyChanged(nameof(ActivePreviewVideoPath));
 
             PreviewMediaReady?.Invoke(this, result.PreviewVideoPath);
-            StatusText = $"Preview ready ({result.TotalDurationSeconds:0.##}s). Click any timeline slot row to jump directly to that shot.";
+            if (previewDefects.Count > 0)
+            {
+                string report = BuildPreviewDiagnosticReport(previewDefects);
+                _lastDiagnosticReport = report;
+                StatusText = $"Preview ready ({result.TotalDurationSeconds:0.##}s) with {previewDefects.Count} defective file(s) auto-substituted.\n{report}";
+            }
+            else
+            {
+                StatusText = $"Preview ready ({result.TotalDurationSeconds:0.##}s). Click any timeline slot row to jump directly to that shot.";
+            }
+
             AppendLog($"[PREVIEW] Temporary preview ready ({result.TotalDurationSeconds:0.##}s).");
         }
         catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
@@ -1339,9 +1610,24 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        IReadOnlyList<LoadedWorkspaceAsset> readyAssets = WorkspaceAssets
-            .Where(a => a.IsReady)
+        int? parsedSeed = null;
+        if (!string.IsNullOrWhiteSpace(RandomSeedInputText))
+        {
+            if (!int.TryParse(RandomSeedInputText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seedVal) || seedVal <= 0)
+            {
+                error = "Random Seed must be a positive integer (or leave blank for automatic random seed).";
+                return false;
+            }
+
+            parsedSeed = seedVal;
+        }
+
+        IReadOnlyList<LoadedWorkspaceAsset> allWorkspaceAssets = WorkspaceAssets
             .Select(a => a.ToLoadedWorkspaceAsset())
+            .ToArray();
+
+        IReadOnlyList<LoadedWorkspaceAsset> readyAssets = allWorkspaceAssets
+            .Where(a => a.Status == WorkspaceAssetStatus.Ready)
             .ToArray();
 
         IReadOnlyList<TimelineSlot>? existingSlots = regenerateUnlockedOnly
@@ -1367,9 +1653,16 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             ReadyAssets: readyAssets,
             ExistingSlots: existingSlots,
             RegenerateUnlockedOnly: regenerateUnlockedOnly,
-            AllowMustIncludeOverflow: allowOverflow);
+            AllowMustIncludeOverflow: allowOverflow,
+            SelectionMode: SelectedSelectionModeOption.Value,
+            VarietyLevel: SelectedVarietyPresetOption.Level,
+            RandomSeed: parsedSeed,
+            PreviouslyUsedAssetPaths: _lastRunAssetPaths.Count > 0 ? _lastRunAssetPaths.ToHashSet(StringComparer.OrdinalIgnoreCase) : null,
+            AllWorkspaceAssets: allWorkspaceAssets);
 
-        ValidationResult validation = _projectValidator.ValidateAssemblyRequest(candidate, requireExistingPaths: true);
+        // Validate syntax, ranges, enums, and path safety here; disk existence & sidecar health are verified
+        // inside ReelAssemblyOrchestrator so optional defective files are logged and auto-substituted.
+        ValidationResult validation = _projectValidator.ValidateAssemblyRequest(candidate, requireExistingPaths: false);
         if (!validation.IsValid)
         {
             error = "Invalid project settings:\n" + string.Join(Environment.NewLine, validation.Errors.Select(e => $"- {e}"));
@@ -1505,8 +1798,129 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
     private void HandleCommandError(Exception ex)
     {
+        _lastDiagnosticReport = ex.Message;
         StatusText = $"Error: {ex.Message}";
         AppendLog($"[ERROR] {ex.Message}");
+    }
+
+    private void CopyStatusOrDiagnosticReport()
+    {
+        string textToCopy = !string.IsNullOrWhiteSpace(_lastDiagnosticReport)
+            ? _lastDiagnosticReport
+            : (StatusText ?? string.Empty);
+
+        if (string.IsNullOrWhiteSpace(textToCopy))
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(textToCopy);
+            AppendLog("[UI] Copied status/diagnostic report to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[WARN] Could not copy to clipboard: {ex.Message}");
+        }
+    }
+
+    private void CopyActivityLog()
+    {
+        if (ActivityLogEntries.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(string.Join(Environment.NewLine, ActivityLogEntries));
+            AppendLog("[UI] Copied Module 2 activity log to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[WARN] Could not copy activity log to clipboard: {ex.Message}");
+        }
+    }
+
+    private TimelineSlot? TryBuildPreviewSubstituteSlot(
+        int failedSlotIndex,
+        IReadOnlyList<TimelineSlot> currentSlots,
+        HashSet<string> excludedPaths,
+        double minRepeatGapSeconds,
+        Random rng)
+    {
+        int slotIdx = -1;
+        for (int i = 0; i < currentSlots.Count; i++)
+        {
+            if (currentSlots[i].SlotIndex == failedSlotIndex)
+            {
+                slotIdx = i;
+                break;
+            }
+        }
+
+        if (slotIdx < 0)
+        {
+            return null;
+        }
+
+        TimelineSlot failedSlot = currentSlots[slotIdx];
+        List<LoadedWorkspaceAsset> candidates = WorkspaceAssets
+            .Where(a => a.IsReady)
+            .Select(a => a.ToLoadedWorkspaceAsset())
+            .Where(a => !excludedPaths.Contains(Path.GetFullPath(a.Asset.FilePath.Trim())) && File.Exists(a.Asset.FilePath))
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        for (int i = candidates.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (candidates[i], candidates[j]) = (candidates[j], candidates[i]);
+        }
+
+        LoadedWorkspaceAsset chosen = candidates.FirstOrDefault(
+            a => !ReelAssemblyOrchestrator.ViolatesRepeatGap(currentSlots, slotIdx, a.Asset.FilePath, minRepeatGapSeconds))
+            ?? candidates[0];
+
+        double slotDuration = Math.Max(0.15, failedSlot.DurationSeconds);
+        double sourceIn = 0.0;
+        double sourceOut = Math.Round(slotDuration, 3);
+
+        if (chosen.Asset.Kind == WorkspaceAssetKind.Video)
+        {
+            double clipDuration = Math.Max(0.15, chosen.DurationSeconds);
+            double effectiveSpan = Math.Min(slotDuration, clipDuration);
+            double maxStart = Math.Max(0.0, clipDuration - effectiveSpan);
+            sourceIn = maxStart > 0.05 ? Math.Round(rng.NextDouble() * maxStart, 3) : 0.0;
+            sourceOut = Math.Round(Math.Min(clipDuration, sourceIn + effectiveSpan), 3);
+        }
+
+        return failedSlot with
+        {
+            AssetFilePath = chosen.Asset.FilePath,
+            AssetDisplayName = chosen.DisplayName,
+            AssetKind = chosen.Asset.Kind,
+            SourceInSeconds = sourceIn,
+            SourceOutSeconds = sourceOut,
+            AiRationale = $"Auto-substituted '{chosen.DisplayName}' after '{failedSlot.AssetDisplayName}' failed preview rendering."
+        };
+    }
+
+    private static string BuildPreviewDiagnosticReport(IReadOnlyList<AssemblyDefectRecord> defects)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("=== Rollkomat Preview Render Diagnostic Report ===");
+        for (int i = 0; i < defects.Count; i++)
+        {
+            sb.AppendLine($"{i + 1}. {defects[i].ToDiagnosticLine()}");
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     private void AppendLog(string line)
@@ -1516,6 +1930,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         {
             ActivityLogEntries.RemoveAt(0);
         }
+
+        _copyActivityLogCommand.RaiseCanExecuteChanged();
     }
 
     private void ClearActivePreviewMedia()

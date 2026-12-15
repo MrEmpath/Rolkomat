@@ -42,10 +42,62 @@ public sealed class LocalAiSettingsValidator
         ValidateOptionalMasterPrompt(settings.FrameAnalysisMasterPrompt, "Module 1 Frame Analysis master prompt", errors);
         ValidateOptionalMasterPrompt(settings.ClipSummaryMasterPrompt, "Module 1 Clip Summary master prompt", errors);
         ValidateOptionalMasterPrompt(settings.ReelAssemblyMasterPrompt, "Module 2 Reel Assembly master prompt", errors);
+        ValidateVarietyPresets(settings.VarietyPresets, errors);
 
         return errors.Count == 0
             ? ValidationResult.Success()
             : ValidationResult.Failure(errors);
+    }
+
+    private static void ValidateVarietyPresets(IReadOnlyList<ReelVarietyPreset>? presets, List<string> errors)
+    {
+        if (presets is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < presets.Count; i++)
+        {
+            ReelVarietyPreset? preset = presets[i];
+            if (preset is null)
+            {
+                errors.Add($"Variety preset #{i + 1} cannot be null.");
+                continue;
+            }
+
+            if (!Enum.IsDefined(preset.Level))
+            {
+                errors.Add($"Variety preset #{i + 1} has an unsupported level.");
+            }
+
+            if (string.IsNullOrWhiteSpace(preset.Name) || preset.Name.Trim().Length > ReelVarietyPreset.MaxNameLength)
+            {
+                errors.Add($"Variety preset #{i + 1} name must be 1 to {ReelVarietyPreset.MaxNameLength} characters.");
+            }
+            else if (ContainsControlCharacters(preset.Name))
+            {
+                errors.Add($"Variety preset '{preset.Name}' contains invalid control characters.");
+            }
+
+            if (!double.IsFinite(preset.Temperature) ||
+                preset.Temperature < ReelVarietyPreset.MinTemperature ||
+                preset.Temperature > ReelVarietyPreset.MaxTemperature)
+            {
+                errors.Add(
+                    $"Variety preset '{preset.Name}' temperature must be between {ReelVarietyPreset.MinTemperature:0.0} and {ReelVarietyPreset.MaxTemperature:0.0}.");
+            }
+
+            if (preset.MiniPoolSize < ReelVarietyPreset.MinPoolSize || preset.MiniPoolSize > ReelVarietyPreset.MaxPoolSize)
+            {
+                errors.Add(
+                    $"Variety preset '{preset.Name}' mini-pool size must be between {ReelVarietyPreset.MinPoolSize} and {ReelVarietyPreset.MaxPoolSize}.");
+            }
+
+            if (!Enum.IsDefined(preset.SlicePolicy))
+            {
+                errors.Add($"Variety preset '{preset.Name}' has an unsupported source-slice selection policy.");
+            }
+        }
     }
 
     private static void ValidateBaseUrl(string? baseUrl, List<string> errors)
