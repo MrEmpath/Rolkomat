@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Rollkomat.Core.Scanning;
 
 namespace Rollkomat.Core.Media;
@@ -13,12 +15,174 @@ namespace Rollkomat.Core.Media;
 public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeService
 {
     private const int MaxPreviewWidthPixels = 960;
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan TranscodeTimeout = TimeSpan.FromMinutes(3);
     private readonly string _ffmpegPath;
+    private readonly string _ffprobePath;
 
-    public FfmpegClipPreviewTranscodeService(string ffmpegPath = "ffmpeg")
+    public FfmpegClipPreviewTranscodeService(string ffmpegPath = "ffmpeg", string ffprobePath = "ffprobe")
     {
         _ffmpegPath = string.IsNullOrWhiteSpace(ffmpegPath) ? "ffmpeg" : ffmpegPath.Trim();
+        _ffprobePath = string.IsNullOrWhiteSpace(ffprobePath) ? "ffprobe" : ffprobePath.Trim();
+    }
+
+    /// <inheritdoc />
+    public async Task<VideoDisplayOrientation> ProbeDisplayOrientationAsync(
+        string sourceVideoPath,
+        CancellationToken cancellationToken)
+    {
+        string normalizedPath;
+        try
+        {
+            normalizedPath = ValidateSourceVideoPath(sourceVideoPath);
+        }
+        catch (ArgumentException)
+        {
+            return new VideoDisplayOrientation(0, 0, 0);
+        }
+
+        if (!File.Exists(normalizedPath))
+        {
+            return new VideoDisplayOrientation(0, 0, 0);
+        }
+
+        string[] arguments =
+        [
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation",
+            "-of", "json",
+            normalizedPath
+        ];
+
+        try
+        {
+            (int exitCode, string stdout, _) = await RunProcessAsync(_ffprobePath, arguments, ProbeTimeout, cancellationToken);
+            if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+            {
+                return new VideoDisplayOrientation(0, 0, 0);
+            }
+
+            return ParseOrientationJson(stdout);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return new VideoDisplayOrientation(0, 0, 0);
+        }
+    }
+
+    internal static VideoDisplayOrientation ParseOrientationJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new VideoDisplayOrientation(0, 0, 0);
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("streams", out JsonElement streams) ||
+                streams.ValueKind != JsonValueKind.Array ||
+                streams.GetArrayLength() == 0)
+            {
+                return new VideoDisplayOrientation(0, 0, 0);
+            }
+
+            JsonElement stream = streams[0];
+            int width = ReadInt(stream, "width");
+            int height = ReadInt(stream, "height");
+
+            // FFprobe displaymatrix side_data rotation is counter-clockwise (e.g., -90 means rotate +90 deg clockwise to display upright).
+            if (stream.TryGetProperty("side_data_list", out JsonElement sideDataList) &&
+                sideDataList.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in sideDataList.EnumerateArray())
+                {
+                    if (TryReadDouble(item, "rotation", out double ccwRotation))
+                    {
+                        int clockwise = NormalizeRightAngleDegrees(-ccwRotation);
+                        return new VideoDisplayOrientation(width, height, clockwise);
+                    }
+                }
+            }
+
+            // Legacy container tag "rotate" stores clockwise degrees directly.
+            if (stream.TryGetProperty("tags", out JsonElement tags) &&
+                tags.ValueKind == JsonValueKind.Object &&
+                TryReadDouble(tags, "rotate", out double cwTagRotation))
+            {
+                int clockwise = NormalizeRightAngleDegrees(cwTagRotation);
+                return new VideoDisplayOrientation(width, height, clockwise);
+            }
+
+            return new VideoDisplayOrientation(width, height, 0);
+        }
+        catch (JsonException)
+        {
+            return new VideoDisplayOrientation(0, 0, 0);
+        }
+    }
+
+    private static int NormalizeRightAngleDegrees(double degrees)
+    {
+        if (!double.IsFinite(degrees))
+        {
+            return 0;
+        }
+
+        int rounded = (int)Math.Round(degrees / 90.0, MidpointRounding.AwayFromZero) * 90;
+        int normalized = ((rounded % 360) + 360) % 360;
+        return normalized is 90 or 180 or 270 ? normalized : 0;
+    }
+
+    private static int ReadInt(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out JsonElement prop))
+        {
+            return 0;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out int num))
+        {
+            return num;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            int.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            return parsed;
+        }
+
+        return 0;
+    }
+
+    private static bool TryReadDouble(JsonElement element, string propertyName, out double value)
+    {
+        value = 0.0;
+        if (!element.TryGetProperty(propertyName, out JsonElement prop))
+        {
+            return false;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out double num) && double.IsFinite(num))
+        {
+            value = num;
+            return true;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            double.TryParse(prop.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
+            double.IsFinite(parsed))
+        {
+            value = parsed;
+            return true;
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -60,7 +224,7 @@ public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeSer
 
         try
         {
-            (int exitCode, string stderr) = await RunFfmpegAsync(arguments, cancellationToken);
+            (int exitCode, _, string stderr) = await RunProcessAsync(_ffmpegPath, arguments, TranscodeTimeout, cancellationToken);
             if (exitCode != 0 || !File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
             {
                 string detail = string.IsNullOrWhiteSpace(stderr)
@@ -127,13 +291,15 @@ public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeSer
         return Path.GetFullPath(trimmed);
     }
 
-    private async Task<(int ExitCode, string StandardError)> RunFfmpegAsync(
+    private static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunProcessAsync(
+        string executablePath,
         IReadOnlyList<string> arguments,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo
         {
-            FileName = _ffmpegPath,
+            FileName = executablePath,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -152,13 +318,13 @@ public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeSer
         {
             if (!process.Start())
             {
-                throw new InvalidOperationException($"Failed to start FFmpeg ('{_ffmpegPath}').");
+                throw new InvalidOperationException($"Failed to start '{executablePath}'.");
             }
         }
         catch (Win32Exception ex)
         {
             throw new InvalidOperationException(
-                $"FFmpeg executable '{_ffmpegPath}' could not be started. Ensure FFmpeg is installed and configured.",
+                $"Executable '{executablePath}' could not be started. Ensure FFmpeg/FFprobe is installed and configured.",
                 ex);
         }
 
@@ -166,7 +332,7 @@ public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeSer
         Task<string> stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TranscodeTimeout);
+        timeoutCts.CancelAfter(timeout);
 
         try
         {
@@ -180,12 +346,12 @@ public sealed class FfmpegClipPreviewTranscodeService : IClipPreviewTranscodeSer
                 throw;
             }
 
-            throw new TimeoutException("FFmpeg temporary clip preview transcoding timed out.");
+            throw new TimeoutException($"Process '{executablePath}' timed out.");
         }
 
-        await stdoutTask;
+        string stdout = await stdoutTask;
         string stderr = await stderrTask;
-        return (process.ExitCode, stderr);
+        return (process.ExitCode, stdout, stderr);
     }
 
     private static void TryKillProcess(Process process)

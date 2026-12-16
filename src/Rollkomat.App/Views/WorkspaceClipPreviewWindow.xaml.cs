@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Rollkomat.App.Themes;
@@ -23,6 +24,8 @@ public partial class WorkspaceClipPreviewWindow : Window
     private CancellationTokenSource? _loadCts;
     private string? _currentAssetFilePath;
     private string? _activeTempPreviewDir;
+    private VideoDisplayOrientation? _probedOrientation;
+    private bool _isPlayingFfmpegFallback;
     private bool _isCurrentAssetVideo;
     private bool _isPlaying;
     private bool _isMuted;
@@ -167,6 +170,9 @@ public partial class WorkspaceClipPreviewWindow : Window
         TransportBar.Visibility = Visibility.Visible;
         TransportBar.IsEnabled = true;
         ClipMediaElement.Visibility = Visibility.Visible;
+        ClipMediaElement.LayoutTransform = Transform.Identity;
+        _isPlayingFfmpegFallback = false;
+        _probedOrientation = null;
         SetPlaybackBadge("Native");
         HideOverlay();
 
@@ -181,6 +187,78 @@ public partial class WorkspaceClipPreviewWindow : Window
         _isPlaying = true;
         PlayPauseButton.Content = "Pause";
         _positionTimer.Start();
+
+        // Probe container rotation metadata asynchronously so portrait phone/camera videos
+        // display upright even when WPF MediaElement ignores MP4/MOV displaymatrix rotation.
+        _ = ProbeAndApplyNativeOrientationAsync(videoFilePath);
+    }
+
+    private async Task ProbeAndApplyNativeOrientationAsync(string videoFilePath)
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = new CancellationTokenSource();
+        CancellationToken cancellationToken = _loadCts.Token;
+
+        try
+        {
+            VideoDisplayOrientation orientation = await Task.Run(
+                () => _transcodeService.ProbeDisplayOrientationAsync(videoFilePath, cancellationToken),
+                CancellationToken.None);
+
+            if (cancellationToken.IsCancellationRequested ||
+                _isClosing ||
+                _isPlayingFfmpegFallback ||
+                !string.Equals(_currentAssetFilePath, videoFilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _probedOrientation = orientation;
+            ApplyNativeDisplayRotationIfNeeded();
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by clip switch, fallback transcode, or window close.
+        }
+        catch (Exception)
+        {
+            // Non-fatal: keep default upright rendering.
+        }
+    }
+
+    private void ApplyNativeDisplayRotationIfNeeded()
+    {
+        if (_isPlayingFfmpegFallback || _probedOrientation is null)
+        {
+            ClipMediaElement.LayoutTransform = Transform.Identity;
+            return;
+        }
+
+        int clockwiseAngle = _probedOrientation.ClockwiseRotationDegrees;
+        if (clockwiseAngle == 0)
+        {
+            ClipMediaElement.LayoutTransform = Transform.Identity;
+            return;
+        }
+
+        // Guard against double-rotation when a Windows codec/decoder already applied 90/270 deg displaymatrix.
+        if (clockwiseAngle is 90 or 270 &&
+            _probedOrientation.CodedWidth > 0 &&
+            _probedOrientation.CodedHeight > 0 &&
+            ClipMediaElement.NaturalVideoWidth > 0 &&
+            ClipMediaElement.NaturalVideoHeight > 0)
+        {
+            bool codedIsLandscape = _probedOrientation.CodedWidth > _probedOrientation.CodedHeight;
+            bool naturalIsLandscape = ClipMediaElement.NaturalVideoWidth > ClipMediaElement.NaturalVideoHeight;
+            if (codedIsLandscape != naturalIsLandscape)
+            {
+                ClipMediaElement.LayoutTransform = Transform.Identity;
+                return;
+            }
+        }
+
+        ClipMediaElement.LayoutTransform = new RotateTransform(clockwiseAngle);
     }
 
     private async void OnClipMediaFailed(object? sender, ExceptionRoutedEventArgs e)
@@ -237,6 +315,9 @@ public partial class WorkspaceClipPreviewWindow : Window
             }
 
             _activeTempPreviewDir = result.TempDirectory;
+            _isPlayingFfmpegFallback = true;
+            _probedOrientation = null;
+            ClipMediaElement.LayoutTransform = Transform.Identity;
             HideOverlay();
             TransportBar.IsEnabled = true;
             ClipMediaElement.Visibility = Visibility.Visible;
@@ -269,6 +350,8 @@ public partial class WorkspaceClipPreviewWindow : Window
 
     private void OnClipMediaOpened(object sender, RoutedEventArgs e)
     {
+        ApplyNativeDisplayRotationIfNeeded();
+
         if (ClipMediaElement.NaturalDuration.HasTimeSpan)
         {
             _isUpdatingSeekSlider = true;
@@ -507,8 +590,11 @@ public partial class WorkspaceClipPreviewWindow : Window
         _loadCts = null;
 
         ReleaseMediaElement();
+        ClipMediaElement.LayoutTransform = Transform.Identity;
         StillImagePreview.Source = null;
         _currentAssetFilePath = null;
+        _probedOrientation = null;
+        _isPlayingFfmpegFallback = false;
         _isCurrentAssetVideo = false;
         _hasAttemptedFallback = false;
 

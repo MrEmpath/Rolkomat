@@ -534,6 +534,20 @@
                                     <DataGrid.RowStyle>
                                         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                             <Setter Property="ToolTip" Value="{Binding SummaryPreview}" />
+                                            <Style.Resources>
+                                                <Style TargetType="ToolTip" BasedOn="{StaticResource {x:Type ToolTip}}">
+                                                    <Setter Property="MaxWidth" Value="360" />
+                                                    <Setter Property="ContentTemplate">
+                                                        <Setter.Value>
+                                                            <DataTemplate>
+                                                                <TextBlock Text="{Binding}"
+                                                                           TextWrapping="Wrap"
+                                                                           LineHeight="18" />
+                                                            </DataTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Style>
+                                            </Style.Resources>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsGrayedOut}" Value="True">
                                                     <Setter Property="Opacity" Value="0.62" />
@@ -583,7 +597,7 @@
                                         <DataGridTemplateColumn Header="Thumbnails (25% / 50% / 75%)" Width="*" MinWidth="436" IsReadOnly="True">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
-                                                    <Grid VerticalAlignment="Center" Margin="2,4" ToolTip="{Binding SummaryPreview}">
+                                                    <Grid VerticalAlignment="Center" Margin="2,4">
                                                         <!-- 3 Video Thumbnails (25%, 50%, 75%) -->
                                                         <StackPanel Orientation="Horizontal"
                                                                     Visibility="{Binding HasVideoThumbnails, Converter={StaticResource BoolToVis}}">

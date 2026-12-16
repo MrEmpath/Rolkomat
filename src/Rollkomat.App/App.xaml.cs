@@ -77,7 +77,7 @@ public partial class App : Application
             cmxEdlExporter,
             aafTimelineExporter);
         var workspaceThumbnailService = new FfmpegWorkspaceThumbnailService(settings.FfmpegPath, settings.FfprobePath);
-        var clipPreviewTranscodeService = new FfmpegClipPreviewTranscodeService(settings.FfmpegPath);
+        var clipPreviewTranscodeService = new FfmpegClipPreviewTranscodeService(settings.FfmpegPath, settings.FfprobePath);
         var module2DialogService = new WpfModule2DialogService();
 
         _mainViewModel = new MainWindowViewModel(
