@@ -8,10 +8,16 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>Rollkomat.App</RootNamespace>
     <AssemblyName>Rollkomat.App</AssemblyName>
+    <ApplicationIcon>Assets\Rollkomat.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Rollkomat.Core\Rollkomat.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Rollkomat.ico" />
+    <Resource Include="Assets\Rollkomat.png" />
   </ItemGroup>
 
   <ItemGroup>

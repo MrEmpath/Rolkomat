@@ -25,14 +25,23 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0">
-                <TextBlock Text="Rollkomat"
-                           FontSize="22"
-                           FontWeight="Bold"
-                           Foreground="{DynamicResource TextPrimaryBrush}" />
-                <TextBlock Text="100% local, non-destructive AI video scanner (Module 1) &amp; beat-aware VEGAS Pro 19 reel builder (Module 2)"
-                           Margin="0,2,0,0"
-                           Foreground="{DynamicResource TextMutedBrush}" />
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="pack://application:,,,/Assets/Rollkomat.png"
+                       Width="38"
+                       Height="38"
+                       Margin="0,0,12,0"
+                       VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       ToolTip="Rollkomat" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Rollkomat"
+                               FontSize="22"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Text="100% local, non-destructive AI video scanner (Module 1) &amp; beat-aware VEGAS Pro 19 reel builder (Module 2)"
+                               Margin="0,2,0,0"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Border VerticalAlignment="Center"

@@ -2,19 +2,23 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Rollkomat.App.Themes;
 
 /// <summary>
 /// Enables native Windows 10/11 dark title bars (DWM immersive dark mode and optional Windows 11 caption tint)
-/// on WPF windows with safe no-op fallback on unsupported OS builds.
+/// and applies the Rollkomat application icon consistently across WPF windows with safe no-op fallback.
 /// </summary>
 public static class WindowChromeHelper
 {
+    private const string AppIconPackUri = "pack://application:,,,/Assets/Rollkomat.ico";
     private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaBorderColor = 34;
     private const int DwmwaCaptionColor = 35;
+
+    private static readonly Lazy<ImageSource?> CachedAppIcon = new(LoadAppIconSafe);
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(
@@ -24,12 +28,33 @@ public static class WindowChromeHelper
         int attrSize);
 
     /// <summary>
-    /// Attaches dark title bar styling to <paramref name="window"/> immediately if its HWND exists,
-    /// or automatically once <see cref="Window.SourceInitialized"/> fires.
+    /// Attaches the Rollkomat application icon to <paramref name="window"/> if no explicit icon is already set.
+    /// </summary>
+    public static void ApplyAppIcon(Window window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+
+        if (window.Icon is not null)
+        {
+            return;
+        }
+
+        ImageSource? appIcon = CachedAppIcon.Value;
+        if (appIcon is not null)
+        {
+            window.Icon = appIcon;
+        }
+    }
+
+    /// <summary>
+    /// Attaches dark title bar styling and the Rollkomat application icon to <paramref name="window"/> immediately
+    /// if its HWND exists, or automatically once <see cref="Window.SourceInitialized"/> fires.
     /// </summary>
     public static void EnableDarkTitleBar(Window window, Color? captionColor = null, Color? borderColor = null)
     {
         ArgumentNullException.ThrowIfNull(window);
+
+        ApplyAppIcon(window);
 
         var helper = new WindowInteropHelper(window);
         if (helper.Handle != IntPtr.Zero)
@@ -88,4 +113,24 @@ public static class WindowChromeHelper
     /// </summary>
     private static int ToColorRef(Color color) =>
         color.R | (color.G << 8) | (color.B << 16);
+
+    private static ImageSource? LoadAppIconSafe()
+    {
+        try
+        {
+            // BitmapFrame preserves multi-resolution .ico entries so Windows picks crisp 16/24/32/48 px frames per DPI.
+            BitmapFrame frame = BitmapFrame.Create(new Uri(AppIconPackUri, UriKind.Absolute));
+            if (frame.CanFreeze)
+            {
+                frame.Freeze();
+            }
+
+            return frame;
+        }
+        catch (Exception)
+        {
+            // Safe fallback: window still opens with the default OS icon if the embedded resource cannot be decoded.
+            return null;
+        }
+    }
 }
