@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _musicTimer;
     private readonly MediaPlayer _musicPlayer = new();
     private UserGuideWindow? _userGuideWindow;
+    private WorkspaceClipPreviewWindow? _clipPreviewWindow;
     private bool _isSynchronizingPasswordBox;
     private bool _isUpdatingSeekSlider;
     private bool _isUserDraggingSeekSlider;
@@ -69,6 +70,7 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.AudioTrackMediaCleared += OnAudioTrackMediaCleared;
         _viewModel.ReelBuilder.AudioTrackMediaReady += OnAudioTrackMediaReady;
         _viewModel.ReelBuilder.SeekAudioTrackRequested += OnSeekAudioTrackRequested;
+        _viewModel.ReelBuilder.WorkspaceAssetsRemoved += OnWorkspaceAssetsRemoved;
         Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
     }
@@ -167,6 +169,151 @@ public partial class MainWindow : Window
         {
             _isSynchronizingPasswordBox = false;
         }
+    }
+
+    // =========================================================================
+    // Module 2 Workspace Multi-Select, Delete Key & Clip Preview Window
+    // =========================================================================
+
+    private void OnWorkspaceDataGridSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not DataGrid grid)
+        {
+            return;
+        }
+
+        List<WorkspaceAssetItemViewModel> selected = grid.SelectedItems
+            .OfType<WorkspaceAssetItemViewModel>()
+            .ToList();
+
+        _viewModel.ReelBuilder.SetSelectedWorkspaceAssets(selected);
+
+        // Auto-sync the open Clip Preview window when the user clicks another row in Workspace.
+        if (_clipPreviewWindow is { IsLoaded: true })
+        {
+            _clipPreviewWindow.LoadAsset(_viewModel.ReelBuilder.SelectedWorkspaceAsset);
+        }
+    }
+
+    private void OnWorkspaceDataGridPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete)
+        {
+            return;
+        }
+
+        // Do not intercept Delete when the user is editing text inside a cell (for example, still image duration).
+        if (IsInsideTextBox(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        if (_viewModel.ReelBuilder.RemoveSelectedAssetCommand.CanExecute(null))
+        {
+            _viewModel.ReelBuilder.RemoveSelectedAssetCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnWorkspaceDataGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideInteractiveEditor(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        DataGridRow? row = FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
+        if (row?.Item is WorkspaceAssetItemViewModel asset)
+        {
+            e.Handled = true;
+            OpenOrUpdateClipPreviewWindow(asset);
+        }
+    }
+
+    private void OnPreviewSelectedClipClick(object sender, RoutedEventArgs e)
+    {
+        WorkspaceAssetItemViewModel? asset = _viewModel.ReelBuilder.SelectedWorkspaceAsset;
+        if (asset is null)
+        {
+            return;
+        }
+
+        OpenOrUpdateClipPreviewWindow(asset);
+    }
+
+    private void OpenOrUpdateClipPreviewWindow(WorkspaceAssetItemViewModel asset)
+    {
+        if (_clipPreviewWindow is { IsLoaded: true })
+        {
+            if (_clipPreviewWindow.WindowState == WindowState.Minimized)
+            {
+                _clipPreviewWindow.WindowState = WindowState.Normal;
+            }
+
+            _clipPreviewWindow.LoadAsset(asset);
+            _clipPreviewWindow.Activate();
+            return;
+        }
+
+        _clipPreviewWindow = new WorkspaceClipPreviewWindow(_viewModel.ReelBuilder.ClipPreviewTranscodeService)
+        {
+            Owner = this
+        };
+        _clipPreviewWindow.PlaybackStarted += OnClipPreviewPlaybackStarted;
+        _clipPreviewWindow.Closed += OnClipPreviewWindowClosed;
+        _clipPreviewWindow.Show();
+        _clipPreviewWindow.LoadAsset(asset);
+    }
+
+    private void OnClipPreviewPlaybackStarted(object? sender, EventArgs e)
+    {
+        PauseMusicTrack();
+        PauseVideoPreviewIfActive();
+    }
+
+    private void OnClipPreviewWindowClosed(object? sender, EventArgs e)
+    {
+        if (_clipPreviewWindow is not null)
+        {
+            _clipPreviewWindow.PlaybackStarted -= OnClipPreviewPlaybackStarted;
+            _clipPreviewWindow.Closed -= OnClipPreviewWindowClosed;
+            _clipPreviewWindow = null;
+        }
+    }
+
+    private void OnWorkspaceAssetsRemoved(object? sender, IReadOnlyList<string> removedPaths)
+    {
+        _clipPreviewWindow?.ClearAssetIfMatching(removedPaths);
+    }
+
+    private void PauseClipPreviewIfActive()
+    {
+        _clipPreviewWindow?.PausePlayback();
+    }
+
+    private static bool IsInsideTextBox(DependencyObject? source) =>
+        FindVisualParent<TextBoxBase>(source) is not null;
+
+    private static bool IsInsideInteractiveEditor(DependencyObject? source) =>
+        FindVisualParent<TextBoxBase>(source) is not null ||
+        FindVisualParent<ComboBox>(source) is not null ||
+        FindVisualParent<CheckBox>(source) is not null;
+
+    private static T? FindVisualParent<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match)
+            {
+                return match;
+            }
+
+            current = current is Visual
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        return null;
     }
 
     // =========================================================================
@@ -351,8 +498,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Prevent overlapping audio with the rendered reel video preview player.
+        // Prevent overlapping audio with the rendered reel video preview and workspace clip preview players.
         PauseVideoPreviewIfActive();
+        PauseClipPreviewIfActive();
 
         double duration = _viewModel.ReelBuilder.AudioDurationSeconds;
         if (duration > 0.0 && _musicPlayer.Position.TotalSeconds >= duration - 0.1)
@@ -467,6 +615,7 @@ public partial class MainWindow : Window
         }
 
         PauseMusicTrack();
+        PauseClipPreviewIfActive();
         PreviewPlayer.Source = new Uri(videoFilePath, UriKind.Absolute);
         PreviewPlayer.Position = TimeSpan.Zero;
         PreviewPlayer.Play();
@@ -524,6 +673,7 @@ public partial class MainWindow : Window
         }
 
         PauseMusicTrack();
+        PauseClipPreviewIfActive();
         PreviewPlayer.Play();
         _previewTimer.Start();
     }
@@ -631,10 +781,19 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.AudioTrackMediaCleared -= OnAudioTrackMediaCleared;
         _viewModel.ReelBuilder.AudioTrackMediaReady -= OnAudioTrackMediaReady;
         _viewModel.ReelBuilder.SeekAudioTrackRequested -= OnSeekAudioTrackRequested;
+        _viewModel.ReelBuilder.WorkspaceAssetsRemoved -= OnWorkspaceAssetsRemoved;
 
         PreviewPlayer.Stop();
         PreviewPlayer.Close();
         PreviewPlayer.Source = null;
+
+        if (_clipPreviewWindow is { IsLoaded: true })
+        {
+            _clipPreviewWindow.PlaybackStarted -= OnClipPreviewPlaybackStarted;
+            _clipPreviewWindow.Closed -= OnClipPreviewWindowClosed;
+            _clipPreviewWindow.Close();
+            _clipPreviewWindow = null;
+        }
 
         if (_userGuideWindow is { IsLoaded: true })
         {

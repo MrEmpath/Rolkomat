@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Rollkomat.Core.Domain.Assembly;
 using Rollkomat.Core.Validation;
 
@@ -10,11 +13,20 @@ namespace Rollkomat.App.ViewModels;
 /// </summary>
 public sealed class WorkspaceAssetItemViewModel : ObservableObject
 {
+    private const int StillThumbnailDecodeWidthPixels = 272;
+
     private LoadedWorkspaceAsset _loaded;
     private bool _isMustInclude;
     private string _stillDurationText;
     private bool _hasValidStillDuration = true;
     private StillImagePlacement _stillPlacement;
+
+    private ImageSource? _thumbnail25;
+    private ImageSource? _thumbnail50;
+    private ImageSource? _thumbnail75;
+    private ImageSource? _stillThumbnail;
+    private bool _isLoadingThumbnails;
+    private bool _isThumbnailUnavailable;
 
     public WorkspaceAssetItemViewModel(LoadedWorkspaceAsset loaded)
     {
@@ -34,6 +46,8 @@ public sealed class WorkspaceAssetItemViewModel : ObservableObject
     public string KindLabel => Kind == WorkspaceAssetKind.StillImage ? "Image" : "Video";
     public bool IsStillImage => Kind == WorkspaceAssetKind.StillImage;
     public bool IsVideo => Kind == WorkspaceAssetKind.Video;
+
+    public double? KnownDurationSeconds => _loaded.Sidecar?.TechnicalMetadata.DurationSeconds;
 
     public WorkspaceAssetStatus Status => _loaded.Status;
     public bool IsReady => _loaded.Status == WorkspaceAssetStatus.Ready;
@@ -70,6 +84,99 @@ public sealed class WorkspaceAssetItemViewModel : ObservableObject
             }
 
             return _loaded.StatusMessage;
+        }
+    }
+
+    public ImageSource? Thumbnail25
+    {
+        get => _thumbnail25;
+        private set
+        {
+            if (SetProperty(ref _thumbnail25, value))
+            {
+                OnPropertyChanged(nameof(HasVideoThumbnails));
+                OnPropertyChanged(nameof(ShowThumbnailPlaceholder));
+            }
+        }
+    }
+
+    public ImageSource? Thumbnail50
+    {
+        get => _thumbnail50;
+        private set => SetProperty(ref _thumbnail50, value);
+    }
+
+    public ImageSource? Thumbnail75
+    {
+        get => _thumbnail75;
+        private set => SetProperty(ref _thumbnail75, value);
+    }
+
+    public ImageSource? StillThumbnail
+    {
+        get => _stillThumbnail;
+        private set
+        {
+            if (SetProperty(ref _stillThumbnail, value))
+            {
+                OnPropertyChanged(nameof(HasStillThumbnail));
+                OnPropertyChanged(nameof(ShowThumbnailPlaceholder));
+            }
+        }
+    }
+
+    public bool IsLoadingThumbnails
+    {
+        get => _isLoadingThumbnails;
+        private set
+        {
+            if (SetProperty(ref _isLoadingThumbnails, value))
+            {
+                OnPropertyChanged(nameof(ShowThumbnailPlaceholder));
+                OnPropertyChanged(nameof(ThumbnailPlaceholderText));
+            }
+        }
+    }
+
+    public bool IsThumbnailUnavailable
+    {
+        get => _isThumbnailUnavailable;
+        private set
+        {
+            if (SetProperty(ref _isThumbnailUnavailable, value))
+            {
+                OnPropertyChanged(nameof(ShowThumbnailPlaceholder));
+                OnPropertyChanged(nameof(ThumbnailPlaceholderText));
+            }
+        }
+    }
+
+    public bool HasVideoThumbnails => IsVideo && _thumbnail25 is not null;
+
+    public bool HasStillThumbnail => IsStillImage && _stillThumbnail is not null;
+
+    public bool ShowThumbnailPlaceholder => !HasVideoThumbnails && !HasStillThumbnail;
+
+    public string ThumbnailPlaceholderText
+    {
+        get
+        {
+            if (Status == WorkspaceAssetStatus.MissingOnDisk)
+            {
+                return "File missing on disk";
+            }
+
+            if (IsLoadingThumbnails)
+            {
+                return "Generating thumbnails...";
+            }
+
+            if (IsThumbnailUnavailable)
+            {
+                return "Thumbnails unavailable";
+            }
+
+            return "Queued for thumbnails...";
         }
     }
 
@@ -142,6 +249,123 @@ public sealed class WorkspaceAssetItemViewModel : ObservableObject
         Enum.GetValues<StillImagePlacement>();
 
     /// <summary>
+    /// Marks whether background thumbnail extraction is currently running for this row.
+    /// </summary>
+    public void SetThumbnailLoading(bool isLoading)
+    {
+        IsLoadingThumbnails = isLoading;
+        if (isLoading)
+        {
+            IsThumbnailUnavailable = false;
+        }
+    }
+
+    /// <summary>
+    /// Applies decoded 25%, 50%, and 75% video thumbnails and optionally fills in probed duration for unanalyzed clips.
+    /// </summary>
+    public void ApplyVideoThumbnails(
+        ImageSource? thumb25,
+        ImageSource? thumb50,
+        ImageSource? thumb75,
+        double? probedDurationSeconds)
+    {
+        IsLoadingThumbnails = false;
+        IsThumbnailUnavailable = thumb25 is null;
+        Thumbnail25 = thumb25;
+        Thumbnail50 = thumb50;
+        Thumbnail75 = thumb75;
+
+        if (IsVideo &&
+            string.Equals(_stillDurationText, "-", StringComparison.Ordinal) &&
+            probedDurationSeconds is > 0.0 &&
+            double.IsFinite(probedDurationSeconds.Value))
+        {
+            _stillDurationText = probedDurationSeconds.Value.ToString("0.##", CultureInfo.InvariantCulture);
+            OnPropertyChanged(nameof(StillDurationText));
+        }
+    }
+
+    /// <summary>
+    /// Applies a decoded thumbnail for a still image workspace asset.
+    /// </summary>
+    public void ApplyStillThumbnail(ImageSource? stillThumbnail)
+    {
+        IsLoadingThumbnails = false;
+        IsThumbnailUnavailable = stillThumbnail is null;
+        StillThumbnail = stillThumbnail;
+    }
+
+    /// <summary>
+    /// Marks thumbnail generation as unavailable (missing/corrupted media or missing FFmpeg).
+    /// </summary>
+    public void MarkThumbnailUnavailable()
+    {
+        IsLoadingThumbnails = false;
+        IsThumbnailUnavailable = true;
+    }
+
+    /// <summary>
+    /// Decodes raw JPEG bytes into a frozen, cross-thread-safe WPF <see cref="BitmapImage"/>
+    /// without retaining any file handle.
+    /// </summary>
+    public static BitmapImage? DecodeFrozenBitmapFromBytes(byte[]? imageBytes)
+    {
+        if (imageBytes is null || imageBytes.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = new MemoryStream(imageBytes, writable: false);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads a still image strictly read-only into a frozen, downscaled <see cref="BitmapImage"/>
+    /// so the source file on disk is never locked.
+    /// </summary>
+    public static BitmapImage? LoadFrozenStillImage(string filePath, int? decodePixelWidth = StillThumbnailDecodeWidthPixels)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            if (decodePixelWidth is > 0)
+            {
+                bitmap.DecodePixelWidth = decodePixelWidth.Value;
+            }
+
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Refreshes this row in place after on-demand Module 1 analysis creates a sidecar file.
     /// </summary>
     public void RefreshFromLoaded(LoadedWorkspaceAsset updated)
@@ -155,7 +379,7 @@ public sealed class WorkspaceAssetItemViewModel : ObservableObject
             ? _loaded.Asset.StillDurationSeconds.ToString("0.##", CultureInfo.InvariantCulture)
             : (_loaded.Sidecar is not null
                 ? _loaded.Sidecar.TechnicalMetadata.DurationSeconds.ToString("0.##", CultureInfo.InvariantCulture)
-                : "-");
+                : _stillDurationText);
 
         OnPropertyChanged(nameof(Status));
         OnPropertyChanged(nameof(IsReady));
@@ -165,6 +389,7 @@ public sealed class WorkspaceAssetItemViewModel : ObservableObject
         OnPropertyChanged(nameof(SummaryPreview));
         OnPropertyChanged(nameof(IsMustInclude));
         OnPropertyChanged(nameof(StillDurationText));
+        OnPropertyChanged(nameof(ThumbnailPlaceholderText));
     }
 
     public WorkspaceAsset ToWorkspaceAsset() => _loaded.Asset;

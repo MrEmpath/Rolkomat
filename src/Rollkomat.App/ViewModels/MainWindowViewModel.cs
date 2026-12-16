@@ -102,6 +102,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         TimelineExportValidator timelineExportValidator,
         TimelineExportOrchestrator timelineExportOrchestrator,
         AafTimelineExporter aafTimelineExporter,
+        IWorkspaceThumbnailService workspaceThumbnailService,
+        IClipPreviewTranscodeService clipPreviewTranscodeService,
         IModule2DialogService module2DialogService)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -148,6 +150,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             scannerOrchestrator: scannerOrchestrator,
             exportValidator: timelineExportValidator,
             exportOrchestrator: timelineExportOrchestrator,
+            workspaceThumbnailService: workspaceThumbnailService,
+            clipPreviewTranscodeService: clipPreviewTranscodeService,
             dialogService: module2DialogService);
 
         ReelBuilder.BusyStateChanged += OnReelBuilderBusyChanged;

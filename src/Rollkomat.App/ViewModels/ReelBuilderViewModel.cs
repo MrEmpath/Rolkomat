@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using Rollkomat.App.Services;
 using Rollkomat.Core.Assembly;
@@ -67,6 +68,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly VideoScannerOrchestrator _scannerOrchestrator;
     private readonly TimelineExportValidator _exportValidator;
     private readonly TimelineExportOrchestrator _exportOrchestrator;
+    private readonly IWorkspaceThumbnailService _workspaceThumbnailService;
+    private readonly IClipPreviewTranscodeService _clipPreviewTranscodeService;
     private readonly IModule2DialogService _dialogService;
 
     private readonly AsyncRelayCommand _addFilesCommand;
@@ -91,6 +94,9 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _copyActivityLogCommand;
 
     private CancellationTokenSource? _operationCts;
+    private CancellationTokenSource _thumbnailCts = new();
+    private readonly SemaphoreSlim _thumbnailConcurrencyGate = new(3, 3);
+    private readonly List<WorkspaceAssetItemViewModel> _selectedWorkspaceAssets = [];
     private readonly List<string> _pendingPreviewCleanupDirs = [];
     private readonly HashSet<string> _lastRunAssetPaths = new(StringComparer.OrdinalIgnoreCase);
     private string? _activePreviewTempDir;
@@ -156,6 +162,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         VideoScannerOrchestrator scannerOrchestrator,
         TimelineExportValidator exportValidator,
         TimelineExportOrchestrator exportOrchestrator,
+        IWorkspaceThumbnailService workspaceThumbnailService,
+        IClipPreviewTranscodeService clipPreviewTranscodeService,
         IModule2DialogService dialogService)
     {
         _appSettings = appSettings ?? throw new ArgumentNullException(nameof(appSettings));
@@ -172,6 +180,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _scannerOrchestrator = scannerOrchestrator ?? throw new ArgumentNullException(nameof(scannerOrchestrator));
         _exportValidator = exportValidator ?? throw new ArgumentNullException(nameof(exportValidator));
         _exportOrchestrator = exportOrchestrator ?? throw new ArgumentNullException(nameof(exportOrchestrator));
+        _workspaceThumbnailService = workspaceThumbnailService ?? throw new ArgumentNullException(nameof(workspaceThumbnailService));
+        _clipPreviewTranscodeService = clipPreviewTranscodeService ?? throw new ArgumentNullException(nameof(clipPreviewTranscodeService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
 
         AvailableFrameRates = Enum.GetValues<SupportedFrameRate>()
@@ -215,7 +225,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             HandleCommandError);
         _removeSelectedAssetCommand = new RelayCommand(
             RemoveSelectedAsset,
-            () => CanRunWhenIdle() && SelectedWorkspaceAsset is not null);
+            () => CanRunWhenIdle() && (_selectedWorkspaceAssets.Count > 0 || SelectedWorkspaceAsset is not null));
         _clearWorkspaceCommand = new RelayCommand(
             ClearWorkspace,
             () => CanRunWhenIdle() && WorkspaceAssets.Count > 0);
@@ -297,6 +307,16 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     /// Raised when the ViewModel requests seeking the standalone Music Track player (for example, Jump to Start).
     /// </summary>
     public event EventHandler<double>? SeekAudioTrackRequested;
+
+    /// <summary>
+    /// Raised when one or more Workspace assets are removed or cleared so the clip preview window can release handles.
+    /// </summary>
+    public event EventHandler<IReadOnlyList<string>>? WorkspaceAssetsRemoved;
+
+    /// <summary>
+    /// Provides the read-only FFmpeg fallback transcoder for the Workspace Clip Preview window.
+    /// </summary>
+    public IClipPreviewTranscodeService ClipPreviewTranscodeService => _clipPreviewTranscodeService;
 
     public ObservableCollection<WorkspaceAssetItemViewModel> WorkspaceAssets { get; } = [];
     public ObservableCollection<TimelineSlotItemViewModel> TimelineSlots { get; } = [];
@@ -686,9 +706,53 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedWorkspaceAsset, value))
             {
+                OnPropertyChanged(nameof(HasSelectedWorkspaceAsset));
                 _removeSelectedAssetCommand.RaiseCanExecuteChanged();
             }
         }
+    }
+
+    public bool HasSelectedWorkspaceAsset => SelectedWorkspaceAsset is not null || _selectedWorkspaceAssets.Count > 0;
+
+    public int SelectedWorkspaceAssetCount => _selectedWorkspaceAssets.Count > 0
+        ? _selectedWorkspaceAssets.Count
+        : (SelectedWorkspaceAsset is not null ? 1 : 0);
+
+    public string RemoveSelectedButtonLabel => SelectedWorkspaceAssetCount > 1
+        ? $"Remove Selected ({SelectedWorkspaceAssetCount})"
+        : "Remove Selected";
+
+    /// <summary>
+    /// Synchronizes all currently selected rows from the WPF Workspace DataGrid so multi-row deletion
+    /// removes every selected item instead of only the last-focused row.
+    /// </summary>
+    public void SetSelectedWorkspaceAssets(IReadOnlyList<WorkspaceAssetItemViewModel> selectedItems)
+    {
+        _selectedWorkspaceAssets.Clear();
+        if (selectedItems is not null)
+        {
+            foreach (WorkspaceAssetItemViewModel item in selectedItems)
+            {
+                if (item is not null && !_selectedWorkspaceAssets.Contains(item))
+                {
+                    _selectedWorkspaceAssets.Add(item);
+                }
+            }
+        }
+
+        if (_selectedWorkspaceAssets.Count == 0)
+        {
+            SelectedWorkspaceAsset = null;
+        }
+        else if (SelectedWorkspaceAsset is null || !_selectedWorkspaceAssets.Contains(SelectedWorkspaceAsset))
+        {
+            SelectedWorkspaceAsset = _selectedWorkspaceAssets[^1];
+        }
+
+        OnPropertyChanged(nameof(HasSelectedWorkspaceAsset));
+        OnPropertyChanged(nameof(SelectedWorkspaceAssetCount));
+        OnPropertyChanged(nameof(RemoveSelectedButtonLabel));
+        _removeSelectedAssetCommand.RaiseCanExecuteChanged();
     }
 
     public TimelineSlotItemViewModel? SelectedTimelineSlot
@@ -807,12 +871,16 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                 () => _workspaceLoader.ImportPaths(candidatePaths, existingPaths, includeSubfolders: true),
                 CancellationToken.None);
 
+            var addedRows = new List<WorkspaceAssetItemViewModel>(importResult.AddedAssets.Count);
             foreach (LoadedWorkspaceAsset loaded in importResult.AddedAssets)
             {
-                WorkspaceAssets.Add(new WorkspaceAssetItemViewModel(loaded));
+                var row = new WorkspaceAssetItemViewModel(loaded);
+                WorkspaceAssets.Add(row);
+                addedRows.Add(row);
             }
 
             NotifyWorkspaceChanged();
+            EnqueueThumbnailLoading(addedRows);
 
             string summary =
                 $"Added {importResult.AddedAssets.Count} asset(s) ({importResult.UnanalyzedVideoCount} unanalyzed video(s)); " +
@@ -990,23 +1058,52 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
     private void RemoveSelectedAsset()
     {
-        if (SelectedWorkspaceAsset is null)
+        List<WorkspaceAssetItemViewModel> targets = _selectedWorkspaceAssets.Count > 0
+            ? _selectedWorkspaceAssets.Where(WorkspaceAssets.Contains).ToList()
+            : (SelectedWorkspaceAsset is not null && WorkspaceAssets.Contains(SelectedWorkspaceAsset)
+                ? [SelectedWorkspaceAsset]
+                : []);
+
+        if (targets.Count == 0)
         {
             return;
         }
 
-        string name = SelectedWorkspaceAsset.FileName;
-        WorkspaceAssets.Remove(SelectedWorkspaceAsset);
+        string[] removedPaths = targets.Select(t => t.FilePath).ToArray();
+        foreach (WorkspaceAssetItemViewModel target in targets)
+        {
+            WorkspaceAssets.Remove(target);
+        }
+
+        _selectedWorkspaceAssets.Clear();
         SelectedWorkspaceAsset = null;
+        OnPropertyChanged(nameof(HasSelectedWorkspaceAsset));
+        OnPropertyChanged(nameof(SelectedWorkspaceAssetCount));
+        OnPropertyChanged(nameof(RemoveSelectedButtonLabel));
         NotifyWorkspaceChanged();
-        StatusText = $"Removed '{name}' from Workspace (original file on disk untouched).";
+        WorkspaceAssetsRemoved?.Invoke(this, removedPaths);
+
+        StatusText = targets.Count == 1
+            ? $"Removed '{targets[0].FileName}' from Workspace (original file on disk untouched)."
+            : $"Removed {targets.Count} items from Workspace (original files on disk untouched).";
     }
 
     private void ClearWorkspace()
     {
+        string[] removedPaths = WorkspaceAssets.Select(a => a.FilePath).ToArray();
+        ResetThumbnailLoadingCts();
         WorkspaceAssets.Clear();
+        _selectedWorkspaceAssets.Clear();
         SelectedWorkspaceAsset = null;
+        OnPropertyChanged(nameof(HasSelectedWorkspaceAsset));
+        OnPropertyChanged(nameof(SelectedWorkspaceAssetCount));
+        OnPropertyChanged(nameof(RemoveSelectedButtonLabel));
         NotifyWorkspaceChanged();
+        if (removedPaths.Length > 0)
+        {
+            WorkspaceAssetsRemoved?.Invoke(this, removedPaths);
+        }
+
         StatusText = "Workspace cleared (all source files on disk remain untouched).";
     }
 
@@ -1959,13 +2056,29 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
                 SeekAudioTrackRequested?.Invoke(this, AudioStartSecondsValue);
             }
 
+            string[] previousPaths = WorkspaceAssets.Select(a => a.FilePath).ToArray();
+            ResetThumbnailLoadingCts();
             WorkspaceAssets.Clear();
+            _selectedWorkspaceAssets.Clear();
+            SelectedWorkspaceAsset = null;
+            OnPropertyChanged(nameof(HasSelectedWorkspaceAsset));
+            OnPropertyChanged(nameof(SelectedWorkspaceAssetCount));
+            OnPropertyChanged(nameof(RemoveSelectedButtonLabel));
+            if (previousPaths.Length > 0)
+            {
+                WorkspaceAssetsRemoved?.Invoke(this, previousPaths);
+            }
+
+            var loadedRows = new List<WorkspaceAssetItemViewModel>(hydratedAssets.Count);
             foreach (LoadedWorkspaceAsset hydrated in hydratedAssets)
             {
-                WorkspaceAssets.Add(new WorkspaceAssetItemViewModel(hydrated));
+                var row = new WorkspaceAssetItemViewModel(hydrated);
+                WorkspaceAssets.Add(row);
+                loadedRows.Add(row);
             }
 
             NotifyWorkspaceChanged();
+            EnqueueThumbnailLoading(loadedRows);
             ApplyTimelineSlots(doc.TimelineSlots);
 
             OnPropertyChanged(nameof(AudioInfoSummary));
@@ -2544,6 +2657,191 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
 
         _operationCts?.Dispose();
         _operationCts = null;
+
+        try
+        {
+            _thumbnailCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore during shutdown.
+        }
+
+        _thumbnailCts.Dispose();
+        _thumbnailConcurrencyGate.Dispose();
         ClearActivePreviewMedia();
+    }
+
+    private void ResetThumbnailLoadingCts()
+    {
+        try
+        {
+            _thumbnailCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore.
+        }
+
+        _thumbnailCts.Dispose();
+        _thumbnailCts = new CancellationTokenSource();
+    }
+
+    private void EnqueueThumbnailLoading(IReadOnlyList<WorkspaceAssetItemViewModel> rows)
+    {
+        if (_disposed || rows is null || rows.Count == 0)
+        {
+            return;
+        }
+
+        CancellationToken token = _thumbnailCts.Token;
+        foreach (WorkspaceAssetItemViewModel row in rows)
+        {
+            _ = LoadRowThumbnailsAsync(row, token);
+        }
+    }
+
+    private async Task LoadRowThumbnailsAsync(WorkspaceAssetItemViewModel row, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || _disposed)
+        {
+            return;
+        }
+
+        if (row.Status == WorkspaceAssetStatus.MissingOnDisk || !File.Exists(row.FilePath))
+        {
+            row.MarkThumbnailUnavailable();
+            return;
+        }
+
+        bool gateAcquired = false;
+        try
+        {
+            await _thumbnailConcurrencyGate.WaitAsync(cancellationToken);
+            gateAcquired = true;
+
+            if (cancellationToken.IsCancellationRequested || _disposed || !WorkspaceAssets.Contains(row))
+            {
+                return;
+            }
+
+            await DispatchOnUiAsync(() => row.SetThumbnailLoading(true));
+
+            if (row.IsStillImage)
+            {
+                BitmapImage? stillBitmap = await Task.Run(
+                    () => WorkspaceAssetItemViewModel.LoadFrozenStillImage(row.FilePath),
+                    cancellationToken);
+
+                if (!cancellationToken.IsCancellationRequested && !_disposed)
+                {
+                    await DispatchOnUiAsync(() =>
+                    {
+                        if (WorkspaceAssets.Contains(row))
+                        {
+                            row.ApplyStillThumbnail(stillBitmap);
+                        }
+                    });
+                }
+
+                return;
+            }
+
+            WorkspaceClipThumbnails? thumbs = await Task.Run(
+                () => _workspaceThumbnailService.GetOrGenerateVideoThumbnailsAsync(
+                    row.FilePath,
+                    row.KnownDurationSeconds,
+                    cancellationToken),
+                cancellationToken);
+
+            if (cancellationToken.IsCancellationRequested || _disposed)
+            {
+                return;
+            }
+
+            if (thumbs is null)
+            {
+                await DispatchOnUiAsync(() =>
+                {
+                    if (WorkspaceAssets.Contains(row))
+                    {
+                        row.MarkThumbnailUnavailable();
+                    }
+                });
+                return;
+            }
+
+            (BitmapImage? t25, BitmapImage? t50, BitmapImage? t75) = await Task.Run(() =>
+            (
+                WorkspaceAssetItemViewModel.DecodeFrozenBitmapFromBytes(thumbs.Thumb25JpegBytes),
+                WorkspaceAssetItemViewModel.DecodeFrozenBitmapFromBytes(thumbs.Thumb50JpegBytes),
+                WorkspaceAssetItemViewModel.DecodeFrozenBitmapFromBytes(thumbs.Thumb75JpegBytes)
+            ), cancellationToken);
+
+            if (!cancellationToken.IsCancellationRequested && !_disposed)
+            {
+                await DispatchOnUiAsync(() =>
+                {
+                    if (WorkspaceAssets.Contains(row))
+                    {
+                        row.ApplyVideoThumbnails(t25, t50, t75, thumbs.DurationSeconds);
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled due to ClearWorkspace, LoadProject, or app shutdown.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore shutdown races.
+        }
+        catch (Exception)
+        {
+            if (!cancellationToken.IsCancellationRequested && !_disposed)
+            {
+                await DispatchOnUiAsync(() =>
+                {
+                    if (WorkspaceAssets.Contains(row))
+                    {
+                        row.MarkThumbnailUnavailable();
+                    }
+                });
+            }
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try
+                {
+                    _thumbnailConcurrencyGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Ignore shutdown races.
+                }
+            }
+        }
+    }
+
+    private static async Task DispatchOnUiAsync(Action action)
+    {
+        if (Application.Current?.Dispatcher is { } dispatcher)
+        {
+            if (dispatcher.CheckAccess())
+            {
+                action();
+            }
+            else
+            {
+                await dispatcher.InvokeAsync(action);
+            }
+        }
+        else
+        {
+            action();
+        }
     }
 }

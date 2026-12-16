@@ -62,5 +62,6 @@ crashdumps/
 *.veg
 *.rkmproj
 *.rollkomat.json
+*.rollkomat.thumbs
 previews/
 cache/

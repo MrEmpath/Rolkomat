@@ -76,6 +76,8 @@ public partial class App : Application
             vegasTextEdlExporter,
             cmxEdlExporter,
             aafTimelineExporter);
+        var workspaceThumbnailService = new FfmpegWorkspaceThumbnailService(settings.FfmpegPath, settings.FfprobePath);
+        var clipPreviewTranscodeService = new FfmpegClipPreviewTranscodeService(settings.FfmpegPath);
         var module2DialogService = new WpfModule2DialogService();
 
         _mainViewModel = new MainWindowViewModel(
@@ -96,6 +98,8 @@ public partial class App : Application
             timelineExportValidator,
             timelineExportOrchestrator,
             aafTimelineExporter,
+            workspaceThumbnailService,
+            clipPreviewTranscodeService,
             module2DialogService);
 
         var mainWindow = new MainWindow(_mainViewModel);

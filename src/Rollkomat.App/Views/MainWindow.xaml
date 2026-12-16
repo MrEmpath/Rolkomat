@@ -10,6 +10,9 @@
         MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBgBrush}">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -486,7 +489,7 @@
 
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding WorkspaceSummaryText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                        <TextBlock Text="Drag &amp; drop video clips, still images (.jpg/.png/.bmp), or folders from Windows Explorer here. Unanalyzed videos appear grayed-out."
+                                        <TextBlock Text="Drag &amp; drop video clips, still images (.jpg/.png/.bmp), or folders here. Double-click or use 'Preview Clip' to watch; select multiple rows to remove (Delete)."
                                                    FontSize="11"
                                                    Foreground="{DynamicResource TextMutedBrush}" />
                                     </StackPanel>
@@ -494,31 +497,46 @@
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                                         <Button Content="Add Files..." Command="{Binding AddFilesCommand}" Padding="10,5" Margin="0,0,6,0" />
                                         <Button Content="Add Folder..." Command="{Binding AddFolderCommand}" Padding="10,5" Margin="0,0,6,0" />
+                                        <Button Content="Preview Clip"
+                                                Click="OnPreviewSelectedClipClick"
+                                                IsEnabled="{Binding HasSelectedWorkspaceAsset}"
+                                                Style="{StaticResource TealButtonStyle}"
+                                                ToolTip="Open the Clip Preview window for the selected video clip or still image (or double-click any row)."
+                                                Padding="10,5"
+                                                Margin="0,0,6,0" />
                                         <Button Content="Analyze Missing Clips"
                                                 Command="{Binding AnalyzeMissingClipsCommand}"
                                                 Style="{StaticResource PrimaryButtonStyle}"
                                                 Padding="10,5"
                                                 Margin="0,0,6,0" />
-                                        <Button Content="Remove Selected" Command="{Binding RemoveSelectedAssetCommand}" Padding="10,5" Margin="0,0,6,0" />
+                                        <Button Content="{Binding RemoveSelectedButtonLabel}" Command="{Binding RemoveSelectedAssetCommand}" Padding="10,5" Margin="0,0,6,0" />
                                         <Button Content="Clear" Command="{Binding ClearWorkspaceCommand}" Padding="10,5" />
                                     </StackPanel>
                                 </Grid>
 
-                                <DataGrid ItemsSource="{Binding WorkspaceAssets}"
+                                <DataGrid x:Name="WorkspaceDataGrid"
+                                          ItemsSource="{Binding WorkspaceAssets}"
                                           SelectedItem="{Binding SelectedWorkspaceAsset, Mode=TwoWay}"
+                                          SelectionMode="Extended"
+                                          SelectionUnit="FullRow"
+                                          SelectionChanged="OnWorkspaceDataGridSelectionChanged"
+                                          PreviewKeyDown="OnWorkspaceDataGridPreviewKeyDown"
+                                          MouseDoubleClick="OnWorkspaceDataGridMouseDoubleClick"
                                           IsEnabled="{Binding IsNotBusy}"
                                           AutoGenerateColumns="False"
                                           CanUserAddRows="False"
                                           CanUserDeleteRows="False"
                                           HeadersVisibility="Column"
                                           GridLinesVisibility="Horizontal"
-                                          Height="165"
+                                          RowHeight="92"
+                                          Height="340"
                                           IsReadOnly="False">
                                     <DataGrid.RowStyle>
                                         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                                            <Setter Property="ToolTip" Value="{Binding SummaryPreview}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsGrayedOut}" Value="True">
-                                                    <Setter Property="Opacity" Value="0.58" />
+                                                    <Setter Property="Opacity" Value="0.62" />
                                                     <Setter Property="Background" Value="{DynamicResource DisabledBgBrush}" />
                                                     <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
                                                 </DataTrigger>
@@ -526,7 +544,7 @@
                                         </Style>
                                     </DataGrid.RowStyle>
                                     <DataGrid.Columns>
-                                        <DataGridTemplateColumn Header="Required" Width="70">
+                                        <DataGridTemplateColumn Header="Required" Width="66">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <CheckBox HorizontalAlignment="Center"
@@ -536,31 +554,90 @@
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Type" Binding="{Binding KindLabel}" Width="62" IsReadOnly="True" />
-                                        <DataGridTextColumn Header="File Name" Binding="{Binding FileName}" Width="190" IsReadOnly="True" />
-                                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="105" IsReadOnly="True" />
-                                        <DataGridTemplateColumn Header="Dur (s)" Width="72">
+                                        <DataGridTextColumn Header="Type" Binding="{Binding KindLabel}" Width="56" IsReadOnly="True" />
+                                        <DataGridTextColumn Header="File Name" Binding="{Binding FileName}" Width="175" IsReadOnly="True" />
+                                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="96" IsReadOnly="True" />
+                                        <DataGridTemplateColumn Header="Dur (s)" Width="66">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <TextBox Text="{Binding StillDurationText, UpdateSourceTrigger=PropertyChanged}"
                                                              IsReadOnly="{Binding IsVideo}"
+                                                             VerticalAlignment="Center"
                                                              BorderThickness="0"
                                                              Background="Transparent"
                                                              Padding="2,1" />
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTemplateColumn Header="Placement (Images)" Width="125">
+                                        <DataGridTemplateColumn Header="Placement (Images)" Width="118">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <ComboBox ItemsSource="{Binding AvailablePlacements}"
                                                               SelectedItem="{Binding StillPlacement, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                               IsEnabled="{Binding IsStillImage}"
+                                                              VerticalAlignment="Center"
                                                               Padding="4,1" />
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Summary / Sidecar Notes" Binding="{Binding SummaryPreview}" Width="*" IsReadOnly="True" />
+                                        <DataGridTemplateColumn Header="Thumbnails (25% / 50% / 75%)" Width="*" MinWidth="436" IsReadOnly="True">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Grid VerticalAlignment="Center" Margin="2,4" ToolTip="{Binding SummaryPreview}">
+                                                        <!-- 3 Video Thumbnails (25%, 50%, 75%) -->
+                                                        <StackPanel Orientation="Horizontal"
+                                                                    Visibility="{Binding HasVideoThumbnails, Converter={StaticResource BoolToVis}}">
+                                                            <Border Width="136" Height="76" Margin="0,0,6,0" Background="#000000" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+                                                                <Grid>
+                                                                    <Image Source="{Binding Thumbnail25}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                    <Border Background="#B0000000" CornerRadius="3" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="3">
+                                                                        <TextBlock Text="25%" Foreground="#F0F4F8" FontSize="9.5" FontWeight="SemiBold" />
+                                                                    </Border>
+                                                                </Grid>
+                                                            </Border>
+                                                            <Border Width="136" Height="76" Margin="0,0,6,0" Background="#000000" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+                                                                <Grid>
+                                                                    <Image Source="{Binding Thumbnail50}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                    <Border Background="#B0000000" CornerRadius="3" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="3">
+                                                                        <TextBlock Text="50%" Foreground="#F0F4F8" FontSize="9.5" FontWeight="SemiBold" />
+                                                                    </Border>
+                                                                </Grid>
+                                                            </Border>
+                                                            <Border Width="136" Height="76" Background="#000000" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+                                                                <Grid>
+                                                                    <Image Source="{Binding Thumbnail75}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                    <Border Background="#B0000000" CornerRadius="3" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="3">
+                                                                        <TextBlock Text="75%" Foreground="#F0F4F8" FontSize="9.5" FontWeight="SemiBold" />
+                                                                    </Border>
+                                                                </Grid>
+                                                            </Border>
+                                                        </StackPanel>
+
+                                                        <!-- Single Still Image Thumbnail -->
+                                                        <Border Width="136"
+                                                                Height="76"
+                                                                HorizontalAlignment="Left"
+                                                                Background="#000000"
+                                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                                BorderThickness="1"
+                                                                CornerRadius="4"
+                                                                ClipToBounds="True"
+                                                                Visibility="{Binding HasStillThumbnail, Converter={StaticResource BoolToVis}}">
+                                                            <Image Source="{Binding StillThumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                        </Border>
+
+                                                        <!-- Loading / Unavailable Placeholder -->
+                                                        <TextBlock Text="{Binding ThumbnailPlaceholderText}"
+                                                                   VerticalAlignment="Center"
+                                                                   Foreground="{DynamicResource TextMutedBrush}"
+                                                                   FontSize="11.5"
+                                                                   FontStyle="Italic"
+                                                                   Margin="4,0,0,0"
+                                                                   Visibility="{Binding ShowThumbnailPlaceholder, Converter={StaticResource BoolToVis}}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </StackPanel>
