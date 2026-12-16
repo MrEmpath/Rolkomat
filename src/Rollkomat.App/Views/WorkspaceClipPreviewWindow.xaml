@@ -135,6 +135,7 @@
                         Minimum="0"
                         Maximum="100"
                         Value="0"
+                        IsMoveToPointEnabled="True"
                         Margin="0,0,0,8"
                         primitives:Thumb.DragStarted="OnSeekSliderDragStarted"
                         primitives:Thumb.DragCompleted="OnSeekSliderDragCompleted"
@@ -188,6 +189,9 @@
                                 Minimum="0"
                                 Maximum="1"
                                 Value="0.85"
+                                SmallChange="0.05"
+                                LargeChange="0.1"
+                                IsMoveToPointEnabled="True"
                                 VerticalAlignment="Center"
                                 ValueChanged="OnVolumeSliderValueChanged" />
                     </StackPanel>
