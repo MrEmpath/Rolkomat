@@ -44,3 +44,14 @@ Copy this template for each defect logged:
 - **Expected Result:** `.rkmproj` v2.0 passes validation and saves atomically, allowing `EditorClipKind.Audio` timeline clips to reference audio streams inside allow-listed video containers as well as standalone `.mp3`/`.wav` files.
 - **Actual Result:** `EditorTimelineValidator.ValidateMediaPathMatchesKind` rejects the linked clip with `Editor clip #3 uses unsupported extension '.mp4' for Audio.`
 - **Status:** Verified *(Fixed in `EditorTimelineValidator.cs`, approved by `code-verificator`, and retested in QA Cycle 1/3 with 48/48 passing assertions including `.rkmproj` v2.0 round-trip and live WPF startup smoke test.)*
+
+### [BUG-002] Startup InvalidOperationException on VideoEditorSettingsView ProgressBar TwoWay binding to read-only SharedDownloadProgressPercent
+- **Date/Time:** 2026-12-18 21:51
+- **Bug Title:** WPF `ProgressBar.Value` defaults to `TwoWay` binding and throws `InvalidOperationException` on read-only `VideoEditorSettingsViewModel.SharedDownloadProgressPercent`
+- **Platform / Environment:** Windows 10/11, .NET 10 WPF (Visual Studio 2026), QA Repair Cycle 1/3 (`feature/module3-timeline-foundation`)
+- **Reproduction Steps:**
+  1. Launch `Rollkomat.App` under Visual Studio 2026 debugger (`F5`).
+  2. `MainWindow.Show()` initializes layout and attaches bindings inside `VideoEditorSettingsView`.
+- **Expected Result:** `ProgressBar` binds `Value` one-way (`Mode=OneWay`) to `SharedDownloadProgressPercent` (`private set`) without throwing any exception during layout or startup.
+- **Actual Result:** WPF throws `System.InvalidOperationException: A TwoWay or OneWayToSource binding cannot work on the read-only property 'SharedDownloadProgressPercent' of type 'Rollkomat.App.ViewModels.VideoEditorSettingsViewModel'.`
+- **Status:** Verified *(Fixed in `src/Rollkomat.App/Views/VideoEditorSettingsView.xaml` with explicit `Mode=OneWay`, approved by `code-verificator`, and verified in QA Cycle 1/3 via live STA WPF layout & `FirstChanceException` + `PresentationTraceSources.DataBindingSource` audit across all 5 tabs with zero binding errors.)*
