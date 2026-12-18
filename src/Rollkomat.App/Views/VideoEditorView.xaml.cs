@@ -37,6 +37,9 @@ public partial class VideoEditorView : UserControl
     private void OnTimelineClipTrimmed(object? sender, TimelineClipTrimmedEventArgs e) =>
         ViewModel?.HandleClipTrimmed(e);
 
+    private void OnTimelineClipFadeChanged(object? sender, TimelineClipFadeChangedEventArgs e) =>
+        ViewModel?.HandleClipFadeChanged(e);
+
     private void OnTimelineZoomChanged(object? sender, double nextZoom)
     {
         if (ViewModel is not null)

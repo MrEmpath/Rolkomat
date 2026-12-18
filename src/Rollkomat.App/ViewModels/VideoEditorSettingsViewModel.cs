@@ -151,7 +151,7 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
         AvailableSpeedAudioPolicies =
         [
             new(EditorSpeedAudioPolicy.AutoMuteWhenNotNormal, "Auto-Mute Original Audio when Speed != 1.0x"),
-            new(EditorSpeedAudioPolicy.PitchPreservedTimeStretch, "Speed Resample (Stage 3B; full Pitch-Preserved Time Stretch in 3C)")
+            new(EditorSpeedAudioPolicy.PitchPreservedTimeStretch, "Pitch-Preserved Time Stretch (Real-Time Stereo WSOLA)")
         ];
 
         AvailableExportEncoders =

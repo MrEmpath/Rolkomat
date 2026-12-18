@@ -117,7 +117,8 @@ public sealed record EditorClip(
     [property: JsonPropertyName("adjustments")] EditorClipAdjustments? Adjustments = null,
     [property: JsonPropertyName("text_overlay")] EditorTextOverlay? TextOverlay = null,
     [property: JsonPropertyName("transition_in")] EditorClipTransition? TransitionIn = null,
-    [property: JsonPropertyName("transition_out")] EditorClipTransition? TransitionOut = null)
+    [property: JsonPropertyName("transition_out")] EditorClipTransition? TransitionOut = null,
+    [property: JsonPropertyName("fade_curve")] EditorFadeCurve FadeCurve = EditorFadeCurve.SmoothSCurve)
 {
     [JsonIgnore]
     public double TimelineEndSeconds => Math.Round(TimelineStartSeconds + DurationSeconds, 3);
@@ -151,6 +152,28 @@ public sealed record EditorClip(
             ? SourceOutSeconds
             : Math.Max(SourceInSeconds, SourceTotalDurationSeconds);
         return Math.Clamp(candidate, SourceInSeconds, upperBound);
+    }
+
+    /// <summary>
+    /// Computes the read-only source media timestamp corresponding to <paramref name="timelineSeconds"/>,
+    /// allowing beat-preserving transitions to read real source handles before <see cref="SourceInSeconds"/>
+    /// or after <see cref="SourceOutSeconds"/> and smoothly edge-clamping to <c>[0, SourceTotalDurationSeconds]</c>
+    /// (first/last frame freeze) when handle media is exhausted.
+    /// </summary>
+    public double MapTimelineToSourceSecondsWithHandles(double timelineSeconds)
+    {
+        if (Kind is EditorClipKind.StillImage or EditorClipKind.Text)
+        {
+            return 0.0;
+        }
+
+        double offset = timelineSeconds - TimelineStartSeconds;
+        double safeSpeed = double.IsFinite(Speed) && Speed > 0.0 ? Speed : 1.0;
+        double candidate = SourceInSeconds + (offset * safeSpeed);
+        double totalUpper = SourceTotalDurationSeconds > 0.0
+            ? SourceTotalDurationSeconds
+            : Math.Max(SourceInSeconds, SourceOutSeconds);
+        return Math.Clamp(candidate, 0.0, Math.Max(0.0, totalUpper));
     }
 }
 

@@ -39,3 +39,13 @@ public enum EditorTransitionKind
     ZoomIn = 10,
     ZoomOut = 11
 }
+
+/// <summary>
+/// Gain envelope curve shape applied to audio Fade In / Fade Out and crossfades (Stage 3C).
+/// </summary>
+public enum EditorFadeCurve
+{
+    SmoothSCurve = 0,
+    EqualPower = 1,
+    Linear = 2
+}

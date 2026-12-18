@@ -8,9 +8,10 @@ namespace Rollkomat.Core.Editor.Engine;
 
 /// <summary>
 /// Pure <c>Rollkomat.Core</c> multi-layer frame compositor powered by <c>SkiaSharp</c> (zero WPF dependencies).
-/// Composites all visible Video/Still layers (<c>V1..Vn</c>) and Text/Title overlays (<c>T1..Tn</c>)
+/// Composites all visible Video/Still tracks (<c>V1..Vn</c>) and Text/Title tracks (<c>T1..Tn</c>)
 /// using VEGAS Pro Z-Order (top track covers lower track; all <c>T*</c> above <c>V*</c>),
-/// live 4x5 color matrices, 2D transforms, PNG alpha, and proportional caption outlining.
+/// live 4x5 color matrices, 2D transforms, PNG alpha, proportional caption outlining,
+/// and all 11 Stage 3C live transition types (beat-preserving cuts, physical overlaps, and standalone edges).
 /// </summary>
 public sealed class SkiaTimelineFrameCompositor
 {
@@ -65,9 +66,7 @@ public sealed class SkiaTimelineFrameCompositor
             : "Skia CPU Raster";
         bool usedProxy = false;
         string? offlineClipName = null;
-
-        IReadOnlyList<EditorClip> visualLayers = EditorTimelineCommandEngine.GetVisibleVisualClipsAtTime(document, timelineSeconds);
-        IReadOnlyList<EditorClip> textLayers = EditorTimelineCommandEngine.GetVisibleTextClipsAtTime(document, timelineSeconds);
+        bool hasVisibleContent = false;
 
         using SKSurface surface = SKSurface.Create(imageInfo)
             ?? throw new InvalidOperationException("Failed to allocate SkiaSharp offscreen surface.");
@@ -79,69 +78,80 @@ public sealed class SkiaTimelineFrameCompositor
             ? new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)
             : new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
 
-        // Paint visual clips bottom-to-top (highest OrderIndex first; top track V1 painted last so it covers V2).
-        foreach (EditorClip clip in visualLayers)
+        // 1. Paint visible Video/Still tracks bottom-to-top (highest OrderIndex first; top track V1 painted last on top).
+        List<EditorTrack> activeVideoTracks = GetVisibleTracksBottomToTop(document, EditorTrackKind.Video);
+        foreach (EditorTrack track in activeVideoTracks)
         {
             if (cancellationToken.IsCancellationRequested)
             {
                 break;
             }
 
-            if (string.IsNullOrWhiteSpace(clip.SourceFilePath) || !File.Exists(clip.SourceFilePath))
+            List<EditorClip> trackClips = document.Clips
+                .Where(c => c.Kind is EditorClipKind.Video or EditorClipKind.StillImage &&
+                            string.Equals(c.TrackId, track.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            ResolvedTrackRenderStep? step = EditorTransitionResolver.ResolveTrackRenderStepAtTime(trackClips, timelineSeconds);
+            if (step is null)
             {
-                offlineClipName ??= clip.DisplayName;
                 continue;
             }
 
-            if (clip.Kind == EditorClipKind.StillImage)
-            {
-                SKBitmap? still = decoderPool.GetStillImageBitmap(clip.SourceFilePath);
-                if (still is not null)
-                {
-                    using SKImage img = SKImage.FromBitmap(still);
-                    DrawVisualLayer(canvas, img, canvasW, canvasH, document.ScalingMode, clip.EffectiveAdjustments, 0, sampling);
-                    if (activeDecoder == "Idle")
-                    {
-                        activeDecoder = "Still";
-                    }
-                }
-            }
-            else if (clip.Kind == EditorClipKind.Video)
-            {
-                double sourceTs = clip.MapTimelineToSourceSeconds(timelineSeconds);
-                int decodeMaxWidth = Math.Max(canvasW, canvasH);
-                BgraVideoFrame? frame = decoderPool.GetVideoFrame(
-                    clip.SourceFilePath,
-                    sourceTs,
-                    decodeMaxWidth,
-                    projectFps,
-                    highQualityScale,
-                    out int displayRotation,
-                    cancellationToken);
-
-                if (frame is not null)
-                {
-                    activeDecoder = frame.DecoderLabel;
-                    usedProxy |= frame.IsProxy;
-
-                    using SKImage? img = CreateSkImageFromBgra(frame);
-                    if (img is not null)
-                    {
-                        DrawVisualLayer(canvas, img, canvasW, canvasH, document.ScalingMode, clip.EffectiveAdjustments, displayRotation, sampling);
-                    }
-                }
-            }
+            hasVisibleContent = true;
+            RenderTrackStep(
+                canvas,
+                imageInfo,
+                step,
+                document.ScalingMode,
+                projectFps,
+                decoderPool,
+                timelineSeconds,
+                highQualityScale,
+                sampling,
+                isTextTrack: false,
+                ref activeDecoder,
+                ref usedProxy,
+                ref offlineClipName,
+                cancellationToken);
         }
 
-        // Paint all Text/Title tracks above every video track (T2 painted before T1 so T1 covers T2).
-        foreach (EditorClip textClip in textLayers)
+        // 2. Paint visible Text/Title tracks above every video track (T2 painted before T1 so T1 covers T2).
+        List<EditorTrack> activeTextTracks = GetVisibleTracksBottomToTop(document, EditorTrackKind.Text);
+        foreach (EditorTrack track in activeTextTracks)
         {
             if (cancellationToken.IsCancellationRequested)
             {
                 break;
             }
 
-            DrawTextOverlay(canvas, textClip.EffectiveTextOverlay, canvasW, canvasH);
+            List<EditorClip> trackClips = document.Clips
+                .Where(c => c.Kind == EditorClipKind.Text &&
+                            string.Equals(c.TrackId, track.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            ResolvedTrackRenderStep? step = EditorTransitionResolver.ResolveTrackRenderStepAtTime(trackClips, timelineSeconds);
+            if (step is null)
+            {
+                continue;
+            }
+
+            hasVisibleContent = true;
+            RenderTrackStep(
+                canvas,
+                imageInfo,
+                step,
+                document.ScalingMode,
+                projectFps,
+                decoderPool,
+                timelineSeconds,
+                highQualityScale,
+                sampling,
+                isTextTrack: true,
+                ref activeDecoder,
+                ref usedProxy,
+                ref offlineClipName,
+                cancellationToken);
         }
 
         byte[] outputPixels = new byte[imageInfo.BytesSize];
@@ -153,7 +163,6 @@ public sealed class SkiaTimelineFrameCompositor
             }
         }
 
-        bool hasVisibleContent = visualLayers.Count > 0 || textLayers.Count > 0;
         return new ComposedPreviewFrame(
             Width: canvasW,
             Height: canvasH,
@@ -164,6 +173,673 @@ public sealed class SkiaTimelineFrameCompositor
             IsProxyUsed: usedProxy,
             HasVisibleContent: hasVisibleContent,
             OfflineClipName: offlineClipName);
+    }
+
+    /// <summary>
+    /// Composites an outgoing and/or incoming rendered layer onto <paramref name="canvas"/>
+    /// using the specified <see cref="EditorTransitionKind"/> and normalized <paramref name="progress"/> (<c>0..1</c>).
+    /// Exposed as a pure static helper for deterministic verification across all 11 transition kinds.
+    /// </summary>
+    public static void RenderTransitionComposite(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        int canvasW,
+        int canvasH,
+        EditorTransitionKind kind,
+        double progress,
+        bool isTextTrack,
+        SKSamplingOptions sampling)
+    {
+        ArgumentNullException.ThrowIfNull(canvas);
+        float p = Math.Clamp((float)progress, 0.0f, 1.0f);
+        float ease = p * p * (3.0f - (2.0f * p));
+        var fullRect = new SKRect(0, 0, canvasW, canvasH);
+
+        if (kind == EditorTransitionKind.None)
+        {
+            SKImage? direct = incomingImage ?? outgoingImage;
+            if (direct is not null)
+            {
+                canvas.DrawImage(direct, fullRect, sampling);
+            }
+
+            return;
+        }
+
+        switch (kind)
+        {
+            case EditorTransitionKind.Crossfade:
+                RenderCrossfade(canvas, outgoingImage, incomingImage, fullRect, p, sampling);
+                break;
+
+            case EditorTransitionKind.FadeToBlack:
+                RenderDipToColor(canvas, outgoingImage, incomingImage, fullRect, p, SKColors.Black, isTextTrack, sampling);
+                break;
+
+            case EditorTransitionKind.FadeToWhite:
+                RenderDipToColor(canvas, outgoingImage, incomingImage, fullRect, p, SKColors.White, isTextTrack, sampling);
+                break;
+
+            case EditorTransitionKind.SlideLeft:
+                RenderSlide(canvas, outgoingImage, incomingImage, fullRect, ease, -canvasW, 0f, sampling);
+                break;
+
+            case EditorTransitionKind.SlideRight:
+                RenderSlide(canvas, outgoingImage, incomingImage, fullRect, ease, canvasW, 0f, sampling);
+                break;
+
+            case EditorTransitionKind.SlideUp:
+                RenderSlide(canvas, outgoingImage, incomingImage, fullRect, ease, 0f, -canvasH, sampling);
+                break;
+
+            case EditorTransitionKind.SlideDown:
+                RenderSlide(canvas, outgoingImage, incomingImage, fullRect, ease, 0f, canvasH, sampling);
+                break;
+
+            case EditorTransitionKind.WipeLeft:
+                RenderWipe(canvas, outgoingImage, incomingImage, fullRect, ease, rightToLeft: true, sampling);
+                break;
+
+            case EditorTransitionKind.WipeRight:
+                RenderWipe(canvas, outgoingImage, incomingImage, fullRect, ease, rightToLeft: false, sampling);
+                break;
+
+            case EditorTransitionKind.ZoomIn:
+                RenderZoom(canvas, outgoingImage, incomingImage, fullRect, p, ease, zoomIn: true, sampling);
+                break;
+
+            case EditorTransitionKind.ZoomOut:
+                RenderZoom(canvas, outgoingImage, incomingImage, fullRect, p, ease, zoomIn: false, sampling);
+                break;
+
+            default:
+                RenderCrossfade(canvas, outgoingImage, incomingImage, fullRect, p, sampling);
+                break;
+        }
+    }
+
+    private void RenderTrackStep(
+        SKCanvas canvas,
+        SKImageInfo canvasInfo,
+        ResolvedTrackRenderStep step,
+        FrameScalingMode scalingMode,
+        double projectFps,
+        VideoDecoderPool decoderPool,
+        double timelineSeconds,
+        bool highQualityScale,
+        SKSamplingOptions sampling,
+        bool isTextTrack,
+        ref string activeDecoder,
+        ref bool usedProxy,
+        ref string? offlineClipName,
+        CancellationToken cancellationToken)
+    {
+        // Fast path: regular non-transition clip renders directly onto the main canvas with zero offscreen copy.
+        if (step.TransitionKind == EditorTransitionKind.None && !step.IsPairTransition)
+        {
+            EditorClip? single = step.IncomingClip ?? step.OutgoingClip;
+            if (single is not null)
+            {
+                DrawClipDirect(
+                    canvas,
+                    canvasInfo.Width,
+                    canvasInfo.Height,
+                    single,
+                    scalingMode,
+                    projectFps,
+                    decoderPool,
+                    timelineSeconds,
+                    useHandles: false,
+                    highQualityScale,
+                    sampling,
+                    ref activeDecoder,
+                    ref usedProxy,
+                    ref offlineClipName,
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        // Transition path: bake each participating clip (with its own adjustments, rotation, scaling, or text styling)
+        // into an alpha-preserving offscreen snapshot, then composite cleanly through RenderTransitionComposite.
+        using SKImage? outgoingImg = step.OutgoingClip is not null
+            ? RenderClipToOffscreenSnapshot(
+                canvasInfo,
+                step.OutgoingClip,
+                scalingMode,
+                projectFps,
+                decoderPool,
+                timelineSeconds,
+                useHandles: step.IsPairTransition && !step.IsPhysicalOverlap,
+                highQualityScale,
+                sampling,
+                ref activeDecoder,
+                ref usedProxy,
+                ref offlineClipName,
+                cancellationToken)
+            : null;
+
+        using SKImage? incomingImg = step.IncomingClip is not null
+            ? RenderClipToOffscreenSnapshot(
+                canvasInfo,
+                step.IncomingClip,
+                scalingMode,
+                projectFps,
+                decoderPool,
+                timelineSeconds,
+                useHandles: step.IsPairTransition && !step.IsPhysicalOverlap,
+                highQualityScale,
+                sampling,
+                ref activeDecoder,
+                ref usedProxy,
+                ref offlineClipName,
+                cancellationToken)
+            : null;
+
+        RenderTransitionComposite(
+            canvas,
+            outgoingImg,
+            incomingImg,
+            canvasInfo.Width,
+            canvasInfo.Height,
+            step.TransitionKind,
+            step.TransitionProgress,
+            isTextTrack,
+            sampling);
+    }
+
+    private SKImage? RenderClipToOffscreenSnapshot(
+        SKImageInfo canvasInfo,
+        EditorClip clip,
+        FrameScalingMode scalingMode,
+        double projectFps,
+        VideoDecoderPool decoderPool,
+        double timelineSeconds,
+        bool useHandles,
+        bool highQualityScale,
+        SKSamplingOptions sampling,
+        ref string activeDecoder,
+        ref bool usedProxy,
+        ref string? offlineClipName,
+        CancellationToken cancellationToken)
+    {
+        using SKSurface offscreen = SKSurface.Create(canvasInfo);
+        if (offscreen is null)
+        {
+            return null;
+        }
+
+        SKCanvas subCanvas = offscreen.Canvas;
+        subCanvas.Clear(SKColors.Transparent);
+
+        bool painted = DrawClipDirect(
+            subCanvas,
+            canvasInfo.Width,
+            canvasInfo.Height,
+            clip,
+            scalingMode,
+            projectFps,
+            decoderPool,
+            timelineSeconds,
+            useHandles,
+            highQualityScale,
+            sampling,
+            ref activeDecoder,
+            ref usedProxy,
+            ref offlineClipName,
+            cancellationToken);
+
+        return painted ? offscreen.Snapshot() : null;
+    }
+
+    private static bool DrawClipDirect(
+        SKCanvas canvas,
+        int canvasW,
+        int canvasH,
+        EditorClip clip,
+        FrameScalingMode scalingMode,
+        double projectFps,
+        VideoDecoderPool decoderPool,
+        double timelineSeconds,
+        bool useHandles,
+        bool highQualityScale,
+        SKSamplingOptions sampling,
+        ref string activeDecoder,
+        ref bool usedProxy,
+        ref string? offlineClipName,
+        CancellationToken cancellationToken)
+    {
+        if (clip.Kind == EditorClipKind.Text)
+        {
+            DrawTextOverlay(canvas, clip.EffectiveTextOverlay, canvasW, canvasH);
+            return !string.IsNullOrWhiteSpace(clip.EffectiveTextOverlay.Text);
+        }
+
+        if (string.IsNullOrWhiteSpace(clip.SourceFilePath) || !File.Exists(clip.SourceFilePath))
+        {
+            offlineClipName ??= clip.DisplayName;
+            return false;
+        }
+
+        if (clip.Kind == EditorClipKind.StillImage)
+        {
+            SKBitmap? still = decoderPool.GetStillImageBitmap(clip.SourceFilePath);
+            if (still is null)
+            {
+                return false;
+            }
+
+            using SKImage img = SKImage.FromBitmap(still);
+            DrawVisualLayer(canvas, img, canvasW, canvasH, scalingMode, clip.EffectiveAdjustments, 0, sampling);
+            if (activeDecoder == "Idle")
+            {
+                activeDecoder = "Still";
+            }
+
+            return true;
+        }
+
+        if (clip.Kind == EditorClipKind.Video)
+        {
+            double sourceTs = useHandles
+                ? clip.MapTimelineToSourceSecondsWithHandles(timelineSeconds)
+                : clip.MapTimelineToSourceSeconds(timelineSeconds);
+            int decodeMaxWidth = Math.Max(canvasW, canvasH);
+
+            BgraVideoFrame? frame = decoderPool.GetVideoFrame(
+                clip.SourceFilePath,
+                sourceTs,
+                decodeMaxWidth,
+                projectFps,
+                highQualityScale,
+                out int displayRotation,
+                cancellationToken);
+
+            if (frame is null)
+            {
+                return false;
+            }
+
+            activeDecoder = frame.DecoderLabel;
+            usedProxy |= frame.IsProxy;
+
+            using SKImage? img = CreateSkImageFromBgra(frame);
+            if (img is null)
+            {
+                return false;
+            }
+
+            DrawVisualLayer(canvas, img, canvasW, canvasH, scalingMode, clip.EffectiveAdjustments, displayRotation, sampling);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void RenderCrossfade(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        SKRect fullRect,
+        float p,
+        SKSamplingOptions sampling)
+    {
+        if (outgoingImage is not null && incomingImage is not null)
+        {
+            // Premultiplied linear interpolation ((1-p)*A + p*B) inside an isolated layer prevents
+            // the 25% dark mid-point alpha dip that naive SrcOver stacking causes over lower tracks.
+            canvas.SaveLayer(fullRect, null);
+            try
+            {
+                byte alphaOut = ToAlphaByte(1.0f - p);
+                if (alphaOut > 0)
+                {
+                    using var paintOut = new SKPaint
+                    {
+                        Color = SKColors.White.WithAlpha(alphaOut),
+                        BlendMode = SKBlendMode.Src,
+                        IsAntialias = true
+                    };
+                    canvas.DrawImage(outgoingImage, fullRect, sampling, paintOut);
+                }
+
+                byte alphaIn = ToAlphaByte(p);
+                if (alphaIn > 0)
+                {
+                    using var paintIn = new SKPaint
+                    {
+                        Color = SKColors.White.WithAlpha(alphaIn),
+                        BlendMode = alphaOut > 0 ? SKBlendMode.Plus : SKBlendMode.Src,
+                        IsAntialias = true
+                    };
+                    canvas.DrawImage(incomingImage, fullRect, sampling, paintIn);
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            return;
+        }
+
+        if (incomingImage is not null)
+        {
+            DrawImageWithAlpha(canvas, incomingImage, fullRect, p, sampling);
+        }
+        else if (outgoingImage is not null)
+        {
+            DrawImageWithAlpha(canvas, outgoingImage, fullRect, 1.0f - p, sampling);
+        }
+    }
+
+    private static void RenderDipToColor(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        SKRect fullRect,
+        float p,
+        SKColor dipColor,
+        bool isTextTrack,
+        SKSamplingOptions sampling)
+    {
+        if (isTextTrack)
+        {
+            // On Text tracks, tint & fade the caption layer itself without blanking the underlying video.
+            SKImage? active = (outgoingImage is not null && incomingImage is not null)
+                ? (p < 0.5f ? outgoingImage : incomingImage)
+                : (incomingImage ?? outgoingImage);
+            if (active is null)
+            {
+                return;
+            }
+
+            float dipAmount;
+            float layerAlpha;
+            if (outgoingImage is not null && incomingImage is not null)
+            {
+                dipAmount = p < 0.5f ? p * 2.0f : (1.0f - p) * 2.0f;
+                layerAlpha = 1.0f - dipAmount;
+            }
+            else if (incomingImage is not null)
+            {
+                dipAmount = 1.0f - p;
+                layerAlpha = p;
+            }
+            else
+            {
+                dipAmount = p;
+                layerAlpha = 1.0f - p;
+            }
+
+            using var layerPaint = new SKPaint { Color = SKColors.White.WithAlpha(ToAlphaByte(layerAlpha)) };
+            canvas.SaveLayer(fullRect, layerPaint);
+            try
+            {
+                canvas.DrawImage(active, fullRect, sampling);
+                byte tintAlpha = ToAlphaByte(dipAmount * 0.85f);
+                if (tintAlpha > 0)
+                {
+                    using var tintPaint = new SKPaint
+                    {
+                        Color = dipColor.WithAlpha(tintAlpha),
+                        BlendMode = SKBlendMode.SrcATop
+                    };
+                    canvas.DrawRect(fullRect, tintPaint);
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            return;
+        }
+
+        // Video/Still track Dip-to-Black / Dip-to-White.
+        if (outgoingImage is not null && incomingImage is not null)
+        {
+            if (p < 0.5f)
+            {
+                float dipAlpha = p * 2.0f;
+                canvas.DrawImage(outgoingImage, fullRect, sampling);
+                FillColorOverlay(canvas, fullRect, dipColor, dipAlpha);
+            }
+            else
+            {
+                float dipAlpha = (1.0f - p) * 2.0f;
+                canvas.DrawImage(incomingImage, fullRect, sampling);
+                FillColorOverlay(canvas, fullRect, dipColor, dipAlpha);
+            }
+        }
+        else if (incomingImage is not null)
+        {
+            canvas.DrawImage(incomingImage, fullRect, sampling);
+            FillColorOverlay(canvas, fullRect, dipColor, 1.0f - p);
+        }
+        else if (outgoingImage is not null)
+        {
+            canvas.DrawImage(outgoingImage, fullRect, sampling);
+            FillColorOverlay(canvas, fullRect, dipColor, p);
+        }
+    }
+
+    private static void RenderSlide(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        SKRect fullRect,
+        float ease,
+        float deltaX,
+        float deltaY,
+        SKSamplingOptions sampling)
+    {
+        canvas.Save();
+        canvas.ClipRect(fullRect);
+        try
+        {
+            if (outgoingImage is not null)
+            {
+                float outX = deltaX * ease;
+                float outY = deltaY * ease;
+                var outRect = new SKRect(fullRect.Left + outX, fullRect.Top + outY, fullRect.Right + outX, fullRect.Bottom + outY);
+                canvas.DrawImage(outgoingImage, outRect, sampling);
+            }
+
+            if (incomingImage is not null)
+            {
+                float inX = -deltaX * (1.0f - ease);
+                float inY = -deltaY * (1.0f - ease);
+                var inRect = new SKRect(fullRect.Left + inX, fullRect.Top + inY, fullRect.Right + inX, fullRect.Bottom + inY);
+                canvas.DrawImage(incomingImage, inRect, sampling);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private static void RenderWipe(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        SKRect fullRect,
+        float ease,
+        bool rightToLeft,
+        SKSamplingOptions sampling)
+    {
+        float splitX = rightToLeft
+            ? fullRect.Width * (1.0f - ease)
+            : fullRect.Width * ease;
+
+        SKRect incomingRegion = rightToLeft
+            ? new SKRect(splitX, 0, fullRect.Width, fullRect.Height)
+            : new SKRect(0, 0, splitX, fullRect.Height);
+
+        SKRect outgoingRegion = rightToLeft
+            ? new SKRect(0, 0, splitX, fullRect.Height)
+            : new SKRect(splitX, 0, fullRect.Width, fullRect.Height);
+
+        if (outgoingImage is not null && outgoingRegion.Width > 0.25f)
+        {
+            canvas.Save();
+            canvas.ClipRect(outgoingRegion);
+            canvas.DrawImage(outgoingImage, fullRect, sampling);
+            canvas.Restore();
+        }
+
+        if (incomingImage is not null && incomingRegion.Width > 0.25f)
+        {
+            canvas.Save();
+            canvas.ClipRect(incomingRegion);
+            canvas.DrawImage(incomingImage, fullRect, sampling);
+            canvas.Restore();
+        }
+    }
+
+    private static void RenderZoom(
+        SKCanvas canvas,
+        SKImage? outgoingImage,
+        SKImage? incomingImage,
+        SKRect fullRect,
+        float p,
+        float ease,
+        bool zoomIn,
+        SKSamplingOptions sampling)
+    {
+        float cx = fullRect.MidX;
+        float cy = fullRect.MidY;
+
+        if (outgoingImage is not null && incomingImage is not null)
+        {
+            float scaleOut = zoomIn ? 1.0f + (0.35f * ease) : 1.0f - (0.28f * ease);
+            float scaleIn = zoomIn ? 0.72f + (0.28f * ease) : 1.35f - (0.35f * ease);
+
+            canvas.SaveLayer(fullRect, null);
+            try
+            {
+                canvas.ClipRect(fullRect);
+
+                byte alphaOut = ToAlphaByte(1.0f - p);
+                if (alphaOut > 0)
+                {
+                    canvas.Save();
+                    canvas.Translate(cx, cy);
+                    canvas.Scale(scaleOut, scaleOut);
+                    canvas.Translate(-cx, -cy);
+                    using var paintOut = new SKPaint
+                    {
+                        Color = SKColors.White.WithAlpha(alphaOut),
+                        BlendMode = SKBlendMode.Src,
+                        IsAntialias = true
+                    };
+                    canvas.DrawImage(outgoingImage, fullRect, sampling, paintOut);
+                    canvas.Restore();
+                }
+
+                byte alphaIn = ToAlphaByte(p);
+                if (alphaIn > 0)
+                {
+                    canvas.Save();
+                    canvas.Translate(cx, cy);
+                    canvas.Scale(scaleIn, scaleIn);
+                    canvas.Translate(-cx, -cy);
+                    using var paintIn = new SKPaint
+                    {
+                        Color = SKColors.White.WithAlpha(alphaIn),
+                        BlendMode = alphaOut > 0 ? SKBlendMode.Plus : SKBlendMode.Src,
+                        IsAntialias = true
+                    };
+                    canvas.DrawImage(incomingImage, fullRect, sampling, paintIn);
+                    canvas.Restore();
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            return;
+        }
+
+        if (incomingImage is not null)
+        {
+            float scaleIn = zoomIn ? 0.65f + (0.35f * ease) : 1.35f - (0.35f * ease);
+            canvas.Save();
+            canvas.ClipRect(fullRect);
+            canvas.Translate(cx, cy);
+            canvas.Scale(scaleIn, scaleIn);
+            canvas.Translate(-cx, -cy);
+            DrawImageWithAlpha(canvas, incomingImage, fullRect, p, sampling);
+            canvas.Restore();
+        }
+        else if (outgoingImage is not null)
+        {
+            float scaleOut = zoomIn ? 1.0f + (0.35f * ease) : 1.0f - (0.35f * ease);
+            canvas.Save();
+            canvas.ClipRect(fullRect);
+            canvas.Translate(cx, cy);
+            canvas.Scale(scaleOut, scaleOut);
+            canvas.Translate(-cx, -cy);
+            DrawImageWithAlpha(canvas, outgoingImage, fullRect, 1.0f - p, sampling);
+            canvas.Restore();
+        }
+    }
+
+    private static void DrawImageWithAlpha(
+        SKCanvas canvas,
+        SKImage image,
+        SKRect rect,
+        float alpha,
+        SKSamplingOptions sampling)
+    {
+        byte alphaByte = ToAlphaByte(alpha);
+        if (alphaByte == 0)
+        {
+            return;
+        }
+
+        using var paint = new SKPaint
+        {
+            Color = SKColors.White.WithAlpha(alphaByte),
+            IsAntialias = true
+        };
+        canvas.DrawImage(image, rect, sampling, paint);
+    }
+
+    private static void FillColorOverlay(SKCanvas canvas, SKRect rect, SKColor color, float alpha)
+    {
+        byte alphaByte = ToAlphaByte(alpha);
+        if (alphaByte == 0)
+        {
+            return;
+        }
+
+        using var paint = new SKPaint
+        {
+            Color = color.WithAlpha(alphaByte),
+            Style = SKPaintStyle.Fill
+        };
+        canvas.DrawRect(rect, paint);
+    }
+
+    private static byte ToAlphaByte(float normalized) =>
+        (byte)Math.Clamp((int)Math.Round(normalized * 255.0f), 0, 255);
+
+    private static List<EditorTrack> GetVisibleTracksBottomToTop(EditorTimelineDocument document, EditorTrackKind kind)
+    {
+        var tracks = document.Tracks
+            .Where(t => t.Kind == kind)
+            .OrderByDescending(t => t.OrderIndex)
+            .ToList();
+
+        bool anySolo = tracks.Any(t => t.IsSolo);
+        return tracks
+            .Where(t => !t.IsMuted && (!anySolo || t.IsSolo))
+            .ToList();
     }
 
     private static SKImage? CreateSkImageFromBgra(BgraVideoFrame frame)

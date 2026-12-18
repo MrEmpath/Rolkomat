@@ -3,4 +3,7 @@
     <Project Path="src/Rollkomat.App/Rollkomat.App.csproj" />
     <Project Path="src/Rollkomat.Core/Rollkomat.Core.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Rollkomat.Core.Tests/Rollkomat.Core.Tests.csproj" />
+  </Folder>
 </Solution>

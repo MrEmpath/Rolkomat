@@ -1,4 +1,6 @@
+using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain.Editor;
+using Rollkomat.Core.Editor.Engine;
 using Rollkomat.Core.Validation;
 
 namespace Rollkomat.Core.Editor;
@@ -450,12 +452,15 @@ public sealed class EditorTimelineCommandEngine
             return new EditorCommandResult(false, "Left edge reached media bound.", clip.Id);
         }
 
+        double maxFade = Math.Max(0.0, Math.Round(newDuration / 2.0, 3));
         EditorClip trimmed = clip with
         {
             TimelineStartSeconds = clampedStart,
             DurationSeconds = newDuration,
             SourceInSeconds = newSourceIn,
-            SourceOutSeconds = newSourceOut
+            SourceOutSeconds = newSourceOut,
+            FadeInSeconds = Math.Min(clip.FadeInSeconds, maxFade),
+            FadeOutSeconds = Math.Min(clip.FadeOutSeconds, maxFade)
         };
 
         ReplaceClipAndCommit(clip.Id, trimmed);
@@ -522,10 +527,13 @@ public sealed class EditorTimelineCommandEngine
             ? Math.Min(clip.SourceTotalDurationSeconds, Math.Round(clip.SourceInSeconds + (newDuration * speed), 3))
             : newDuration;
 
+        double maxFade = Math.Max(0.0, Math.Round(newDuration / 2.0, 3));
         EditorClip trimmed = clip with
         {
             DurationSeconds = newDuration,
-            SourceOutSeconds = Math.Max(clip.SourceInSeconds + 0.01, newSourceOut)
+            SourceOutSeconds = Math.Max(clip.SourceInSeconds + 0.01, newSourceOut),
+            FadeInSeconds = Math.Min(clip.FadeInSeconds, maxFade),
+            FadeOutSeconds = Math.Min(clip.FadeOutSeconds, maxFade)
         };
 
         var nextClips = new List<EditorClip>(CurrentDocument.Clips.Count);
@@ -828,6 +836,332 @@ public sealed class EditorTimelineCommandEngine
         PushSnapshot(baseline);
         _redoStack.Clear();
         return new EditorCommandResult(true, string.IsNullOrWhiteSpace(summaryMessage) ? "Applied live Inspector changes." : summaryMessage);
+    }
+
+    /// <summary>
+    /// Updates a clip's left or right corner fade/transition duration (used by VEGAS-style draggable
+    /// top-corner timeline handles). On Audio clips, updates <c>FadeInSeconds</c>/<c>FadeOutSeconds</c>;
+    /// on Video/Still/Text clips, updates <c>TransitionIn</c>/<c>TransitionOut</c> (auto-promoting
+    /// <see cref="EditorTransitionKind.None"/> to <see cref="EditorTransitionKind.Crossfade"/> on drag,
+    /// and clearing to <see cref="EditorTransitionKind.None"/> when dragged back to 0s).
+    /// </summary>
+    public EditorCommandResult SetClipCornerFadeDuration(
+        string clipId,
+        bool isLeftEdge,
+        double requestedDurationSeconds,
+        bool livePreview)
+    {
+        double rawDuration = double.IsFinite(requestedDurationSeconds) ? Math.Max(0.0, Math.Round(requestedDurationSeconds, 3)) : 0.0;
+
+        EditorClip Mutate(EditorClip clip)
+        {
+            if (clip.Kind == EditorClipKind.Audio)
+            {
+                double maxFade = Math.Max(0.0, Math.Round(clip.DurationSeconds * 0.5, 3));
+                double clampedFade = Math.Clamp(rawDuration, 0.0, maxFade);
+                return isLeftEdge
+                    ? clip with { FadeInSeconds = clampedFade }
+                    : clip with { FadeOutSeconds = clampedFade };
+            }
+
+            double maxTrans = Math.Min(VideoEditorSettings.MaxTransitionDurationSeconds, clip.DurationSeconds);
+            if (rawDuration <= 0.02)
+            {
+                return isLeftEdge
+                    ? clip with { TransitionIn = null }
+                    : clip with { TransitionOut = null };
+            }
+
+            double clampedTrans = Math.Clamp(rawDuration, 0.05, Math.Max(0.05, maxTrans));
+            EditorClipTransition existing = isLeftEdge ? clip.EffectiveTransitionIn : clip.EffectiveTransitionOut;
+            EditorTransitionKind targetKind = existing.Kind != EditorTransitionKind.None
+                ? existing.Kind
+                : EditorTransitionKind.Crossfade;
+            var updatedTransition = new EditorClipTransition(targetKind, Math.Round(clampedTrans, 2));
+
+            return isLeftEdge
+                ? clip with { TransitionIn = updatedTransition }
+                : clip with { TransitionOut = updatedTransition };
+        }
+
+        return livePreview
+            ? UpdateClipPropertiesLive(clipId, Mutate)
+            : UpdateClipProperties(clipId, Mutate);
+    }
+
+    /// <summary>
+    /// Applies a transition to every abutting or overlapping cut on an unlocked Video or Text track
+    /// in a single Undo step, setting <c>TransitionIn</c> on each incoming clip and clearing any
+    /// conflicting <c>TransitionOut</c> on the outgoing clip at interior cuts.
+    /// </summary>
+    public EditorCommandResult ApplyTransitionToTrackCuts(
+        string trackId,
+        EditorTransitionKind kind,
+        double durationSeconds)
+    {
+        EditorTrack? track = FindTrack(trackId);
+        if (track is null)
+        {
+            return new EditorCommandResult(false, "Target track was not found.");
+        }
+
+        if (track.IsLocked)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' is locked.");
+        }
+
+        if (track.Kind == EditorTrackKind.Audio)
+        {
+            return new EditorCommandResult(false, "Video/Text transitions cannot be applied to an Audio track.");
+        }
+
+        if (!Enum.IsDefined(kind) || kind == EditorTransitionKind.None)
+        {
+            return new EditorCommandResult(false, "Select a transition type (other than None) to apply to track cuts.");
+        }
+
+        double safeDuration = double.IsFinite(durationSeconds)
+            ? Math.Clamp(Math.Round(durationSeconds, 2), VideoEditorSettings.MinTransitionDurationSeconds, VideoEditorSettings.MaxTransitionDurationSeconds)
+            : 0.4;
+
+        List<EditorClip> trackClips = EditorTransitionResolver.SortTrackClips(
+            CurrentDocument.Clips
+                .Where(c => string.Equals(c.TrackId, track.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList());
+
+        if (trackClips.Count < 2)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' needs at least 2 adjacent clips to apply cut transitions.");
+        }
+
+        var updatesById = new Dictionary<string, EditorClip>(StringComparer.OrdinalIgnoreCase);
+        int appliedCuts = 0;
+
+        for (int i = 0; i < trackClips.Count - 1; i++)
+        {
+            EditorClip outgoing = updatesById.TryGetValue(trackClips[i].Id, out EditorClip? outCur) ? outCur : trackClips[i];
+            EditorClip incoming = updatesById.TryGetValue(trackClips[i + 1].Id, out EditorClip? inCur) ? inCur : trackClips[i + 1];
+
+            if (incoming.TimelineStartSeconds <= outgoing.TimelineEndSeconds + EditorTransitionResolver.AbutToleranceSeconds)
+            {
+                updatesById[outgoing.Id] = outgoing with { TransitionOut = null };
+                updatesById[incoming.Id] = incoming with
+                {
+                    TransitionIn = new EditorClipTransition(kind, safeDuration)
+                };
+                appliedCuts++;
+            }
+        }
+
+        if (appliedCuts == 0)
+        {
+            return new EditorCommandResult(false, $"No adjacent cuts found on track '{track.Name}'.");
+        }
+
+        var nextClips = CurrentDocument.Clips
+            .Select(c => updatesById.TryGetValue(c.Id, out EditorClip? rep) ? ClampClipInvariants(rep) : c)
+            .ToList();
+
+        Commit(CurrentDocument with { Clips = nextClips });
+        return new EditorCommandResult(true, $"Applied {kind} ({safeDuration:0.##}s) to {appliedCuts} cut(s) on '{track.Name}'.");
+    }
+
+    /// <summary>
+    /// Clears all <c>TransitionIn</c> and <c>TransitionOut</c> metadata from an unlocked Video or Text track
+    /// in a single Undo step.
+    /// </summary>
+    public EditorCommandResult ClearTrackTransitions(string trackId)
+    {
+        EditorTrack? track = FindTrack(trackId);
+        if (track is null)
+        {
+            return new EditorCommandResult(false, "Target track was not found.");
+        }
+
+        if (track.IsLocked)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' is locked.");
+        }
+
+        int cleared = 0;
+        var nextClips = new List<EditorClip>(CurrentDocument.Clips.Count);
+        foreach (EditorClip clip in CurrentDocument.Clips)
+        {
+            if (string.Equals(clip.TrackId, track.Id, StringComparison.OrdinalIgnoreCase) &&
+                (clip.EffectiveTransitionIn.Kind != EditorTransitionKind.None ||
+                 clip.EffectiveTransitionOut.Kind != EditorTransitionKind.None))
+            {
+                nextClips.Add(clip with { TransitionIn = null, TransitionOut = null });
+                cleared++;
+            }
+            else
+            {
+                nextClips.Add(clip);
+            }
+        }
+
+        if (cleared == 0)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' has no transitions to clear.");
+        }
+
+        Commit(CurrentDocument with { Clips = nextClips });
+        return new EditorCommandResult(true, $"Cleared transitions from {cleared} clip(s) on '{track.Name}'.");
+    }
+
+    /// <summary>
+    /// Creates beat-preserving Equal-Power audio crossfades on abutting cuts of an unlocked Audio track
+    /// by expanding available source media handles by <c>±D/2</c> without shifting video timing or audio sync.
+    /// Falls back safely to click-preventing micro-fades when both clips lack handle media.
+    /// </summary>
+    public EditorCommandResult ApplyAudioCrossfadeOnTrack(
+        string trackId,
+        double durationSeconds,
+        string? targetClipId = null)
+    {
+        EditorTrack? track = FindTrack(trackId);
+        if (track is null)
+        {
+            return new EditorCommandResult(false, "Target audio track was not found.");
+        }
+
+        if (track.IsLocked)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' is locked.");
+        }
+
+        if (track.Kind != EditorTrackKind.Audio)
+        {
+            return new EditorCommandResult(false, "Audio Crossfade applies only to Audio tracks (A1..An).");
+        }
+
+        double safeDuration = double.IsFinite(durationSeconds)
+            ? Math.Clamp(Math.Round(durationSeconds, 2), VideoEditorSettings.MinTransitionDurationSeconds, VideoEditorSettings.MaxTransitionDurationSeconds)
+            : 0.4;
+
+        List<EditorClip> trackClips = EditorTransitionResolver.SortTrackClips(
+            CurrentDocument.Clips
+                .Where(c => c.Kind == EditorClipKind.Audio &&
+                            string.Equals(c.TrackId, track.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList());
+
+        if (trackClips.Count < 2)
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' needs at least 2 adjacent audio clips to crossfade.");
+        }
+
+        var working = trackClips.ToList();
+        int overlappedCuts = 0;
+        int microFadeCuts = 0;
+
+        for (int i = 0; i < working.Count - 1; i++)
+        {
+            EditorClip a = working[i];
+            EditorClip b = working[i + 1];
+
+            if (!string.IsNullOrWhiteSpace(targetClipId) &&
+                !string.Equals(a.Id, targetClipId, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(b.Id, targetClipId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // Skip already-overlapping pairs or large gaps.
+            if (b.TimelineStartSeconds < a.TimelineEndSeconds - 0.005 ||
+                b.TimelineStartSeconds > a.TimelineEndSeconds + EditorTransitionResolver.AbutToleranceSeconds)
+            {
+                continue;
+            }
+
+            double halfDesired = Math.Min(
+                safeDuration * 0.5,
+                Math.Min(a.DurationSeconds * 0.4, b.DurationSeconds * 0.4));
+
+            double speedA = Math.Clamp(a.Speed, EditorTimelineValidator.MinSpeed, EditorTimelineValidator.MaxSpeed);
+            double speedB = Math.Clamp(b.Speed, EditorTimelineValidator.MinSpeed, EditorTimelineValidator.MaxSpeed);
+
+            double availTailA = Math.Max(0.0, (a.SourceTotalDurationSeconds - a.SourceOutSeconds) / speedA);
+            double availHeadB = Math.Max(0.0, b.SourceInSeconds / speedB);
+
+            // Prevent extending past neighboring clips or timeline start 0.0s.
+            double maxExtendLeftB = Math.Min(b.TimelineStartSeconds, halfDesired);
+            if (i > 0)
+            {
+                maxExtendLeftB = Math.Min(maxExtendLeftB, Math.Max(0.0, (b.TimelineStartSeconds - a.TimelineStartSeconds) - EditorTimelineValidator.MinClipDurationSeconds));
+            }
+
+            double extendA = Math.Round(Math.Min(halfDesired, availTailA), 3);
+            double extendB = Math.Round(Math.Min(maxExtendLeftB, availHeadB), 3);
+
+            if (extendA + extendB >= 0.02)
+            {
+                if (extendA >= 0.005)
+                {
+                    double nextDurA = Math.Round(a.DurationSeconds + extendA, 3);
+                    double nextOutA = Math.Min(a.SourceTotalDurationSeconds, Math.Round(a.SourceInSeconds + (nextDurA * speedA), 3));
+                    a = a with
+                    {
+                        DurationSeconds = nextDurA,
+                        SourceOutSeconds = Math.Max(a.SourceInSeconds + 0.01, nextOutA)
+                    };
+                }
+
+                if (extendB >= 0.005)
+                {
+                    double nextStartB = Math.Max(0.0, Math.Round(b.TimelineStartSeconds - extendB, 3));
+                    double actualDeltaB = b.TimelineStartSeconds - nextStartB;
+                    double nextInB = Math.Max(0.0, Math.Round(b.SourceInSeconds - (actualDeltaB * speedB), 3));
+                    double nextDurB = Math.Round(b.DurationSeconds + actualDeltaB, 3);
+                    b = b with
+                    {
+                        TimelineStartSeconds = nextStartB,
+                        DurationSeconds = nextDurB,
+                        SourceInSeconds = nextInB
+                    };
+                }
+
+                working[i] = a;
+                working[i + 1] = b;
+                overlappedCuts++;
+            }
+            else
+            {
+                // Zero handle media on both sides: apply a smooth click-preventing micro-fade without shifting timing.
+                double microFade = Math.Round(Math.Min(0.05, Math.Min(a.DurationSeconds * 0.25, b.DurationSeconds * 0.25)), 3);
+                if (microFade >= 0.01)
+                {
+                    working[i] = a with
+                    {
+                        FadeOutSeconds = Math.Max(a.FadeOutSeconds, microFade),
+                        FadeCurve = EditorFadeCurve.EqualPower
+                    };
+                    working[i + 1] = b with
+                    {
+                        FadeInSeconds = Math.Max(b.FadeInSeconds, microFade),
+                        FadeCurve = EditorFadeCurve.EqualPower
+                    };
+                    microFadeCuts++;
+                }
+            }
+        }
+
+        if (overlappedCuts == 0 && microFadeCuts == 0)
+        {
+            return new EditorCommandResult(false, $"No abutting audio cuts needed crossfading on '{track.Name}'.");
+        }
+
+        var updatedMap = working.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+        var nextClips = CurrentDocument.Clips
+            .Select(c => updatedMap.TryGetValue(c.Id, out EditorClip? rep) ? ClampClipInvariants(rep) : c)
+            .ToList();
+
+        Commit(CurrentDocument with { Clips = nextClips });
+        string summary = overlappedCuts > 0 && microFadeCuts > 0
+            ? $"Created {overlappedCuts} Equal-Power handle crossfade(s) and {microFadeCuts} micro-fade(s) on '{track.Name}'."
+            : overlappedCuts > 0
+                ? $"Created {overlappedCuts} beat-preserving Equal-Power Audio Crossfade(s) on '{track.Name}'."
+                : $"Applied {microFadeCuts} anti-click micro-fade(s) on '{track.Name}' (source clips had no extra handles).";
+        return new EditorCommandResult(true, summary);
     }
 
     /// <summary>
@@ -1203,6 +1537,10 @@ public sealed class EditorTimelineCommandEngine
         double maxFade = Math.Max(0.0, Math.Round(duration / 2.0, 3));
         double fadeIn = double.IsFinite(clip.FadeInSeconds) ? Math.Clamp(Math.Round(clip.FadeInSeconds, 3), 0.0, maxFade) : 0.0;
         double fadeOut = double.IsFinite(clip.FadeOutSeconds) ? Math.Clamp(Math.Round(clip.FadeOutSeconds, 3), 0.0, maxFade) : 0.0;
+        EditorFadeCurve fadeCurve = Enum.IsDefined(clip.FadeCurve) ? clip.FadeCurve : EditorFadeCurve.SmoothSCurve;
+
+        EditorClipTransition? sanitizedTransIn = SanitizeTransition(clip.TransitionIn, clip.Kind);
+        EditorClipTransition? sanitizedTransOut = SanitizeTransition(clip.TransitionOut, clip.Kind);
 
         string cleanedName = StripControlCharacters(clip.DisplayName);
         string safeName = string.IsNullOrWhiteSpace(cleanedName)
@@ -1267,9 +1605,30 @@ public sealed class EditorTimelineCommandEngine
             Volume = volume,
             FadeInSeconds = fadeIn,
             FadeOutSeconds = fadeOut,
+            FadeCurve = fadeCurve,
+            TransitionIn = sanitizedTransIn,
+            TransitionOut = sanitizedTransOut,
             Adjustments = sanitizedAdj,
             TextOverlay = sanitizedText
         };
+    }
+
+    private static EditorClipTransition? SanitizeTransition(EditorClipTransition? transition, EditorClipKind clipKind)
+    {
+        if (transition is null || clipKind == EditorClipKind.Audio)
+        {
+            return null;
+        }
+
+        if (!Enum.IsDefined(transition.Kind) || transition.Kind == EditorTransitionKind.None)
+        {
+            return null;
+        }
+
+        double dur = double.IsFinite(transition.DurationSeconds)
+            ? Math.Clamp(Math.Round(transition.DurationSeconds, 2), 0.0, VideoEditorSettings.MaxTransitionDurationSeconds)
+            : 0.4;
+        return dur <= 0.001 ? null : new EditorClipTransition(transition.Kind, dur);
     }
 
     private static string StripControlCharacters(string? input, bool allowNewLines = false)
