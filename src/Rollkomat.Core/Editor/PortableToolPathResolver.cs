@@ -75,6 +75,46 @@ public static class PortableToolPathResolver
             IsCachePortable: isCachePortable);
     }
 
+    /// <summary>
+    /// Returns the dedicated read-only proxy subfolder inside the active cache directory (<c>&lt;CacheDir&gt;\proxies\</c>).
+    /// </summary>
+    public static string ResolveProxyCacheDirectory(PortableToolResolution resolution)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        return Path.Combine(resolution.CacheDirectoryPath, "proxies");
+    }
+
+    /// <summary>
+    /// Determines the default target folder when staging <c>FFmpeg Shared DLLs</c>:
+    /// custom configured folder (if set) -> <c>&lt;AppDir&gt;\ffmpeg\</c> (if <c>portable.mode</c> exists)
+    /// -> <c>%LocalAppData%\Rollkomat\ffmpeg-shared\</c>.
+    /// </summary>
+    public static string ResolveRecommendedSharedDllInstallDirectory(
+        VideoEditorSettings? editorSettings,
+        string? appBaseDirectory = null)
+    {
+        VideoEditorSettings normalized = VideoEditorSettings.NormalizeOrDefault(editorSettings);
+        string baseDir = string.IsNullOrWhiteSpace(appBaseDirectory)
+            ? AppContext.BaseDirectory
+            : appBaseDirectory.Trim();
+
+        if (!string.IsNullOrWhiteSpace(normalized.PortableFfmpegSharedPath) &&
+            ReelProjectValidator.IsSafeAbsolutePath(normalized.PortableFfmpegSharedPath, out _))
+        {
+            return Path.GetFullPath(normalized.PortableFfmpegSharedPath.Trim());
+        }
+
+        if (File.Exists(Path.Combine(baseDir, "portable.mode")))
+        {
+            return Path.Combine(baseDir, "ffmpeg");
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return !string.IsNullOrWhiteSpace(localAppData)
+            ? Path.Combine(localAppData, "Rollkomat", "ffmpeg-shared")
+            : Path.Combine(baseDir, "ffmpeg");
+    }
+
     private static List<string> BuildCandidateBinaryDirectories(string baseDir, string customPortablePath)
     {
         var dirs = new List<string>();
@@ -149,9 +189,11 @@ public static class PortableToolPathResolver
     private static (string? Directory, IReadOnlyList<string> FoundDlls, IReadOnlyList<string> MissingPrefixes)
         ResolveSharedDllDirectory(IReadOnlyList<string> candidateDirs)
     {
+        IReadOnlyDictionary<string, int> expectedMajors = FfmpegSharedRuntimeCatalog.GetExpectedLibraryMajorVersions();
         string? bestDir = null;
         List<string> bestFound = [];
         List<string> bestMissing = [.. RequiredSharedDllPrefixes];
+        int bestScore = -1;
 
         foreach (string dir in candidateDirs)
         {
@@ -178,15 +220,28 @@ public static class PortableToolPathResolver
             string[] dllNames = dllPaths.Select(Path.GetFileName).Where(n => n is not null).Cast<string>().ToArray();
             var found = new List<string>();
             var missing = new List<string>();
+            int exactAbiMatches = 0;
 
             foreach (string prefix in RequiredSharedDllPrefixes)
             {
-                string? match = dllNames.FirstOrDefault(name =>
+                string? exactMatch = expectedMajors.TryGetValue(prefix, out int expectedMajor)
+                    ? dllNames.FirstOrDefault(name =>
+                        name.Equals($"{prefix}-{expectedMajor}.dll", StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                if (exactMatch is not null)
+                {
+                    found.Add(exactMatch);
+                    exactAbiMatches++;
+                    continue;
+                }
+
+                string? anyMatch = dllNames.FirstOrDefault(name =>
                     name.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals(prefix + ".dll", StringComparison.OrdinalIgnoreCase));
-                if (match is not null)
+                if (anyMatch is not null)
                 {
-                    found.Add(match);
+                    found.Add(anyMatch);
                 }
                 else
                 {
@@ -194,12 +249,15 @@ public static class PortableToolPathResolver
                 }
             }
 
-            if (found.Count > bestFound.Count)
+            // Strongly prefer a directory whose DLL major versions match FFmpeg.AutoGen exactly.
+            int score = (exactAbiMatches * 10) + found.Count;
+            if (score > bestScore && found.Count > 0)
             {
+                bestScore = score;
                 bestDir = dir;
                 bestFound = found;
                 bestMissing = missing;
-                if (missing.Count == 0)
+                if (exactAbiMatches == RequiredSharedDllPrefixes.Count)
                 {
                     break;
                 }

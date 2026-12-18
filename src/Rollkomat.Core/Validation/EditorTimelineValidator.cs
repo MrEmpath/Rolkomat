@@ -228,6 +228,12 @@ public sealed partial class EditorTimelineValidator
                 {
                     errors.Add($"Editor media bin item '{item.DisplayName}' has an invalid duration.");
                 }
+
+                if (!string.IsNullOrEmpty(item.VideoCodec) &&
+                    (item.VideoCodec.Length > 64 || ContainsDisallowedControlCharacters(item.VideoCodec, allowNewLines: false)))
+                {
+                    errors.Add($"Editor media bin item '{item.DisplayName}' has an invalid video codec identifier.");
+                }
             }
         }
 

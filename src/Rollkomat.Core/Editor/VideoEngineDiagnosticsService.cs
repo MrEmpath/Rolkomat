@@ -21,7 +21,11 @@ public sealed record VideoEngineDiagnosticsReport(
     bool HasNvencHevcEncoder,
     bool HasLibx264Encoder,
     EditorHardwareProfile RecommendedProfile,
-    string FormattedReport);
+    string FormattedReport,
+    bool IsSharedDllAbiCompatible = false,
+    string? SharedDllRuntimeSummary = null,
+    int ProxyFileCount = 0,
+    long ProxyCacheSizeBytes = 0);
 
 /// <summary>
 /// Probes local/portable FFmpeg binaries, shared libraries, and hardware decoder/encoder capabilities
@@ -74,8 +78,11 @@ public sealed class VideoEngineDiagnosticsService
             }
         }
 
-        bool hasAllSharedDlls = resolution.MissingSharedDllPrefixes.Count == 0 &&
-                                !string.IsNullOrWhiteSpace(resolution.FfmpegSharedDllDirectory);
+        FfmpegNativeLoadResult nativeCheck = FfmpegNativeLibraryLoader.TryEnsureInitialized(resolution);
+        bool hasAllSharedDlls = nativeCheck.IsReady;
+
+        string proxyDir = PortableToolPathResolver.ResolveProxyCacheDirectory(resolution);
+        (int proxyFileCount, long proxyCacheBytes) = InspectProxyDirectory(proxyDir);
 
         // Recommend High Performance when modern CUDA/NVENC capabilities are compiled into FFmpeg;
         // otherwise recommend Legacy/Low-End GPU Safe Mode (e.g., for GT 540M or CPU-only setups).
@@ -87,14 +94,16 @@ public sealed class VideoEngineDiagnosticsService
         sb.AppendLine($"FFmpeg CLI: {(ffmpegOk ? "OK" : "MISSING")} ({(resolution.IsFfmpegPortable ? "Portable" : "System/Configured")}: {resolution.FfmpegExecutablePath})");
         sb.AppendLine($"  Version: {versionLine}");
         sb.AppendLine($"FFprobe CLI: {(ffprobeOk ? "OK" : "MISSING")} ({resolution.FfprobeExecutablePath})");
-        sb.AppendLine($"FFmpeg Shared DLLs (Stage 3B Real-Time Engine): {(hasAllSharedDlls ? $"READY ({resolution.FfmpegSharedDllDirectory})" : "NOT STAGED YET (optional for Stage 3A; required for Stage 3B)")}");
-        if (resolution.MissingSharedDllPrefixes.Count > 0)
+        sb.AppendLine($"FFmpeg Shared DLLs (Stage 3B Real-Time Engine — FFmpeg {FfmpegSharedRuntimeCatalog.ExpectedFfmpegVersionLabel} ABI): {(nativeCheck.IsReady ? $"READY ({nativeCheck.LoadedDirectory})" : (nativeCheck.IsAbiMismatch ? "ABI MISMATCH" : "NOT STAGED"))}");
+        sb.AppendLine($"  Runtime Check: {nativeCheck.StatusMessage}");
+        if (!nativeCheck.IsReady && resolution.MissingSharedDllPrefixes.Count > 0)
         {
             sb.AppendLine($"  Missing DLL prefixes: {string.Join(", ", resolution.MissingSharedDllPrefixes)}");
         }
 
         sb.AppendLine($"Hardware Acceleration Flags: D3D11VA={(hasD3D11Va ? "Yes" : "No")} | CUDA/NVDEC={(hasCuda ? "Yes" : "No")} | NVENC H.264={(hasNvencH264 ? "Yes" : "No")} | NVENC HEVC={(hasNvencHevc ? "Yes" : "No")} | CPU libx264={(hasLibx264 ? "Yes" : "No")}");
         sb.AppendLine($"Cache Directory: {resolution.CacheDirectoryPath} ({(resolution.IsCachePortable ? "Portable" : "System Temp")})");
+        sb.AppendLine($"Proxy Cache: {proxyFileCount} file(s), {proxyCacheBytes / (1024.0 * 1024.0):0.0} MB ({proxyDir})");
         sb.AppendLine($"Suggested Profile: {(recommended == EditorHardwareProfile.HighPerformanceRtx ? "High Performance (RTX 3060 / Modern GPU) — use Legacy Safe Mode on older GPUs like GT 540M" : "Legacy / Low-End GPU Safe Mode (CPU Fallback — safe for GT 540M)")}");
 
         return new VideoEngineDiagnosticsReport(
@@ -109,7 +118,40 @@ public sealed class VideoEngineDiagnosticsService
             HasNvencHevcEncoder: hasNvencHevc,
             HasLibx264Encoder: hasLibx264,
             RecommendedProfile: recommended,
-            FormattedReport: sb.ToString().TrimEnd());
+            FormattedReport: sb.ToString().TrimEnd(),
+            IsSharedDllAbiCompatible: nativeCheck.IsReady,
+            SharedDllRuntimeSummary: nativeCheck.NativeVersionSummary,
+            ProxyFileCount: proxyFileCount,
+            ProxyCacheSizeBytes: proxyCacheBytes);
+    }
+
+    private static (int FileCount, long TotalBytes) InspectProxyDirectory(string proxyDirectory)
+    {
+        if (!Directory.Exists(proxyDirectory))
+        {
+            return (0, 0);
+        }
+
+        try
+        {
+            int count = 0;
+            long bytes = 0;
+            foreach (string path in Directory.EnumerateFiles(proxyDirectory, "*.mp4", SearchOption.TopDirectoryOnly))
+            {
+                var info = new FileInfo(path);
+                if (info.Exists)
+                {
+                    count++;
+                    bytes += info.Length;
+                }
+            }
+
+            return (count, bytes);
+        }
+        catch (Exception)
+        {
+            return (0, 0);
+        }
     }
 
     private static async Task<(bool Success, string Output)> RunCommandAsync(

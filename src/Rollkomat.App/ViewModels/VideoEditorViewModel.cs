@@ -1,10 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
-using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Rollkomat.App.Controls;
 using Rollkomat.App.Services;
@@ -23,10 +22,13 @@ namespace Rollkomat.App.ViewModels;
 /// </summary>
 public sealed class EditorMediaBinItemViewModel : ObservableObject
 {
-    public EditorMediaBinItemViewModel(EditorMediaBinItem item)
+    private EditorProxyState _proxyState;
+
+    public EditorMediaBinItemViewModel(EditorMediaBinItem item, EditorProxyState proxyState = EditorProxyState.None)
     {
         Item = item ?? throw new ArgumentNullException(nameof(item));
         IsFileAvailable = File.Exists(item.FilePath);
+        _proxyState = proxyState;
     }
 
     public EditorMediaBinItem Item { get; }
@@ -35,6 +37,29 @@ public sealed class EditorMediaBinItemViewModel : ObservableObject
     public string DisplayName => Item.DisplayName;
     public EditorClipKind Kind => Item.Kind;
     public bool IsFileAvailable { get; }
+
+    public EditorProxyState ProxyState
+    {
+        get => _proxyState;
+        set
+        {
+            if (SetProperty(ref _proxyState, value))
+            {
+                OnPropertyChanged(nameof(ProxyBadgeText));
+                OnPropertyChanged(nameof(HasProxyBadge));
+            }
+        }
+    }
+
+    public bool HasProxyBadge => _proxyState is EditorProxyState.Ready or EditorProxyState.Generating or EditorProxyState.Queued;
+
+    public string ProxyBadgeText => _proxyState switch
+    {
+        EditorProxyState.Ready => "PROXY",
+        EditorProxyState.Generating => "PROXY...",
+        EditorProxyState.Queued => "QUEUE",
+        _ => string.Empty
+    };
 
     public string KindBadge => Item.Kind switch
     {
@@ -57,7 +82,8 @@ public sealed class EditorMediaBinItemViewModel : ObservableObject
             if (Item.Kind == EditorClipKind.Video && Item.Width > 0 && Item.Height > 0)
             {
                 string fpsText = Item.Fps > 0.1 ? $" @ {Item.Fps:0.##}fps" : string.Empty;
-                return $"{dur} | {Item.Width}x{Item.Height}{fpsText}";
+                string codecText = !string.IsNullOrWhiteSpace(Item.VideoCodec) ? $" [{Item.VideoCodec.ToUpperInvariant()}]" : string.Empty;
+                return $"{dur} | {Item.Width}x{Item.Height}{fpsText}{codecText}";
             }
 
             return Item.Kind == EditorClipKind.StillImage
@@ -68,77 +94,23 @@ public sealed class EditorMediaBinItemViewModel : ObservableObject
 }
 
 /// <summary>
-/// Active text overlay rendered atop the Stage 3A preview canvas at the current playhead timestamp.
-/// </summary>
-public sealed class PreviewTextOverlayItem
-{
-    public PreviewTextOverlayItem(EditorClip clip)
-    {
-        EditorTextOverlay ov = clip.EffectiveTextOverlay;
-        Text = ov.Text;
-        FontFamily = new FontFamily(string.IsNullOrWhiteSpace(ov.FontFamily) ? "Segoe UI" : ov.FontFamily);
-        // Scale 1080p-referenced font size proportionally for preview monitor readability.
-        PreviewFontSize = Math.Clamp(ov.FontSize * 0.42, 12.0, 56.0);
-        FontWeight = ov.IsBold ? FontWeights.Bold : FontWeights.Normal;
-        Foreground = ParseBrush(ov.TextColorHex, Colors.White);
-        Background = ParseBrush(ov.BackgroundColorHex, Color.FromArgb(0x99, 0x00, 0x00, 0x00));
-        VerticalAlignment = ov.PositionY < 0.33
-            ? VerticalAlignment.Top
-            : (ov.PositionY > 0.66 ? VerticalAlignment.Bottom : VerticalAlignment.Center);
-        HorizontalAlignment = ov.PositionX < 0.33
-            ? HorizontalAlignment.Left
-            : (ov.PositionX > 0.66 ? HorizontalAlignment.Right : HorizontalAlignment.Center);
-    }
-
-    public string Text { get; }
-    public FontFamily FontFamily { get; }
-    public double PreviewFontSize { get; }
-    public FontWeight FontWeight { get; }
-    public Brush Foreground { get; }
-    public Brush Background { get; }
-    public VerticalAlignment VerticalAlignment { get; }
-    public HorizontalAlignment HorizontalAlignment { get; }
-
-    private static Brush ParseBrush(string? hex, Color fallback)
-    {
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(hex))
-            {
-                object? converted = ColorConverter.ConvertFromString(hex.Trim());
-                if (converted is Color parsed)
-                {
-                    var b = new SolidColorBrush(parsed);
-                    b.Freeze();
-                    return b;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // Fall back safely on malformed color strings.
-        }
-
-        var fb = new SolidColorBrush(fallback);
-        fb.Freeze();
-        return fb;
-    }
-}
-
-/// <summary>
-/// ViewModel for Module 3: Standalone Multi-Track Video Editor (Stage 3A foundation).
-/// Coordinates the multi-track timeline command engine, read-only Media Bin, playhead frame preview,
-/// clip/text/adjustment Inspector, and unified .rkmproj v2.0 persistence.
+/// ViewModel for Module 3: Standalone Multi-Track Video Editor (Stage 3B Real-Time Option B Engine).
+/// Coordinates the multi-track timeline command engine, real-time FFmpeg.AutoGen + SkiaSharp + NAudio playback,
+/// live Inspector scrubbing with single-step Undo coalescing, Auto-Proxy / manual Generate Proxy,
+/// J/K/L transport shortcuts, and unified .rkmproj v2.0 persistence.
 /// </summary>
 public sealed class VideoEditorViewModel : ObservableObject, IDisposable
 {
     private readonly EditorTimelineCommandEngine _engine;
-    private readonly IEditorFramePreviewService _previewService;
+    private readonly IEditorFramePreviewService _probeService;
+    private readonly EditorProxyService _proxyService;
+    private readonly EditorRealtimePlaybackEngine _playbackEngine;
     private readonly Func<VideoEditorSettings> _getEditorSettings;
     private readonly Action<EditorPreviewQuality> _onQuickPreviewQualityChanged;
     private readonly Func<Task> _saveUnifiedProjectAsync;
     private readonly Func<Task> _loadUnifiedProjectAsync;
     private readonly IModule2DialogService _dialogService;
+    private readonly Dispatcher _uiDispatcher;
 
     private readonly RelayCommand _addVideoTrackCommand;
     private readonly RelayCommand _addAudioTrackCommand;
@@ -146,25 +118,31 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _addTextClipCommand;
     private readonly AsyncRelayCommand _addMediaFilesCommand;
     private readonly RelayCommand _addSelectedBinItemToTimelineCommand;
+    private readonly RelayCommand _generateSelectedProxyCommand;
     private readonly RelayCommand _removeSelectedBinItemCommand;
     private readonly RelayCommand _splitAtPlayheadCommand;
     private readonly RelayCommand _duplicateSelectedClipCommand;
     private readonly RelayCommand _deleteSelectedClipCommand;
     private readonly RelayCommand _undoCommand;
     private readonly RelayCommand _redoCommand;
+    private readonly RelayCommand _togglePlayPauseCommand;
+    private readonly RelayCommand _stopPlaybackCommand;
     private readonly RelayCommand _jumpToStartCommand;
+    private readonly RelayCommand _jumpToEndCommand;
     private readonly RelayCommand _stepBackFrameCommand;
     private readonly RelayCommand _stepForwardFrameCommand;
+    private readonly RelayCommand _shuttleReverseCommand;
+    private readonly RelayCommand _shuttlePauseCommand;
+    private readonly RelayCommand _shuttleForwardCommand;
     private readonly RelayCommand _newTimelineCommand;
     private readonly RelayCommand _applyInspectorChangesCommand;
     private readonly RelayCommand _resetAdjustmentsCommand;
     private readonly AsyncRelayCommand _saveProjectCommand;
     private readonly AsyncRelayCommand _loadProjectCommand;
 
-    private CancellationTokenSource? _previewDebounceCts;
-    private string? _lastPreviewCacheKey;
     private bool _isLoadingInspector;
     private bool _isBusyImporting;
+    private bool _isUpdatingPlayheadFromEngine;
     private bool _disposed;
 
     private EditorTimelineDocument _timelineDocument;
@@ -176,10 +154,14 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private double _horizontalOffsetSeconds;
     private bool _snapToBeats = true;
     private bool _rippleEdit;
+    private bool _isPlaying;
+    private bool _isLooping;
+    private double _activeShuttleRate = 1.0;
     private EditorPreviewQuality _quickPreviewQuality;
     private ImageSource? _previewFrameImage;
+    private EditorPlaybackTelemetry _lastTelemetry;
     private string _previewOverlayMessage = "Timeline empty — drag media here, click '+ Text', or use 'Send to Video Editor' from Module 2.";
-    private string _statusText = "Module 3 Video Editor (Stage 3A): ready. Drag clips onto tracks, trim edges, press 'S' to split, Ctrl+Z to undo.";
+    private string _statusText = "Module 3 Video Editor (Stage 3B Real-Time): Press Space to Play/Pause, J/K/L to shuttle, S to split, Ctrl+Z to undo.";
 
     // Inspector bound fields for selected clip.
     private string _inspectorClipName = string.Empty;
@@ -199,6 +181,8 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private string _inspectorTextFontSizeText = "56";
     private string _inspectorTextColorHex = "#FFFFFF";
     private string _inspectorTextBgColorHex = "#99000000";
+    private string _inspectorTextOutlineColorHex = "#000000";
+    private double _inspectorTextOutlineThickness = 2.0;
     private bool _inspectorTextBold = true;
     private double _inspectorTextPosX = 0.5;
     private double _inspectorTextPosY = 0.82;
@@ -207,7 +191,10 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private double _inspectorSaturation = 1.0;
     private double _inspectorExposure;
     private double _inspectorTemperature;
+    private double _inspectorTint;
     private double _inspectorScale = 1.0;
+    private double _inspectorPositionX;
+    private double _inspectorPositionY;
     private double _inspectorRotation;
     private double _inspectorOpacity = 1.0;
     private EditorTransitionKind _inspectorTransitionInKind = EditorTransitionKind.None;
@@ -216,18 +203,23 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
 
     public VideoEditorViewModel(
         IEditorFramePreviewService previewService,
+        EditorProxyService proxyService,
+        EditorRealtimePlaybackEngine playbackEngine,
         Func<VideoEditorSettings> getEditorSettings,
         Action<EditorPreviewQuality> onQuickPreviewQualityChanged,
         Func<Task> saveUnifiedProjectAsync,
         Func<Task> loadUnifiedProjectAsync,
         IModule2DialogService dialogService)
     {
-        _previewService = previewService ?? throw new ArgumentNullException(nameof(previewService));
+        _probeService = previewService ?? throw new ArgumentNullException(nameof(previewService));
+        _proxyService = proxyService ?? throw new ArgumentNullException(nameof(proxyService));
+        _playbackEngine = playbackEngine ?? throw new ArgumentNullException(nameof(playbackEngine));
         _getEditorSettings = getEditorSettings ?? throw new ArgumentNullException(nameof(getEditorSettings));
         _onQuickPreviewQualityChanged = onQuickPreviewQualityChanged ?? throw new ArgumentNullException(nameof(onQuickPreviewQualityChanged));
         _saveUnifiedProjectAsync = saveUnifiedProjectAsync ?? throw new ArgumentNullException(nameof(saveUnifiedProjectAsync));
         _loadUnifiedProjectAsync = loadUnifiedProjectAsync ?? throw new ArgumentNullException(nameof(loadUnifiedProjectAsync));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _uiDispatcher = Dispatcher.CurrentDispatcher;
 
         VideoEditorSettings initialSettings = _getEditorSettings();
         _snapToBeats = initialSettings.DefaultSnapToBeats;
@@ -240,6 +232,12 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
                 rippleEdit: _rippleEdit),
             undoHistoryLimit: initialSettings.UndoHistoryLimit);
         _timelineDocument = _engine.CurrentDocument;
+        _lastTelemetry = _playbackEngine.BuildTelemetry();
+
+        _playbackEngine.FramePresented += OnEngineFramePresented;
+        _playbackEngine.PlayheadTicked += OnEnginePlayheadTicked;
+        _playbackEngine.PlaybackStateChanged += OnEnginePlaybackStateChanged;
+        _proxyService.ProxyStatusChanged += OnProxyStatusChanged;
 
         AvailableResolutions = Enum.GetValues<VideoResolutionPreset>();
         AvailableOrientations = Enum.GetValues<ReelOrientation>();
@@ -267,6 +265,9 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _addSelectedBinItemToTimelineCommand = new RelayCommand(
             AddSelectedBinItemToTimeline,
             canExecute: () => SelectedMediaBinItem is { IsFileAvailable: true });
+        _generateSelectedProxyCommand = new RelayCommand(
+            GenerateProxyForSelectedBinItem,
+            canExecute: () => SelectedMediaBinItem is { IsFileAvailable: true, Kind: EditorClipKind.Video });
         _removeSelectedBinItemCommand = new RelayCommand(
             RemoveSelectedBinItem,
             canExecute: () => SelectedMediaBinItem is not null);
@@ -276,9 +277,15 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _deleteSelectedClipCommand = new RelayCommand(DeleteSelectedClip, canExecute: () => HasSelectedClip);
         _undoCommand = new RelayCommand(Undo, canExecute: () => _engine.CanUndo);
         _redoCommand = new RelayCommand(Redo, canExecute: () => _engine.CanRedo);
+        _togglePlayPauseCommand = new RelayCommand(TogglePlayPause, canExecute: () => HasAnyClips);
+        _stopPlaybackCommand = new RelayCommand(StopPlayback, canExecute: () => IsPlaying || _playheadSeconds > 0.0);
         _jumpToStartCommand = new RelayCommand(() => SetPlayheadSeconds(0.0));
+        _jumpToEndCommand = new RelayCommand(() => SetPlayheadSeconds(_timelineDocument.TotalDurationSeconds));
         _stepBackFrameCommand = new RelayCommand(() => StepPlayheadByFrames(-1));
         _stepForwardFrameCommand = new RelayCommand(() => StepPlayheadByFrames(1));
+        _shuttleReverseCommand = new RelayCommand(ShuttleReverse, canExecute: () => HasAnyClips);
+        _shuttlePauseCommand = new RelayCommand(PausePlayback);
+        _shuttleForwardCommand = new RelayCommand(ShuttleForward, canExecute: () => HasAnyClips);
         _newTimelineCommand = new RelayCommand(ResetToNewTimeline);
         _applyInspectorChangesCommand = new RelayCommand(ApplyInspectorChanges, canExecute: () => HasSelectedClip);
         _resetAdjustmentsCommand = new RelayCommand(ResetSelectedClipAdjustments, canExecute: () => HasSelectedVideoOrStillClip);
@@ -286,8 +293,12 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _loadProjectCommand = new AsyncRelayCommand(_loadUnifiedProjectAsync, canExecute: () => !IsBusyImporting);
     }
 
+    /// <summary>
+    /// Raised whenever Module 3 starts real-time playback so Module 2 players auto-pause cleanly.
+    /// </summary>
+    public event EventHandler? PlaybackStarted;
+
     public ObservableCollection<EditorMediaBinItemViewModel> MediaBinItems { get; } = [];
-    public ObservableCollection<PreviewTextOverlayItem> VisibleTextOverlays { get; } = [];
 
     public IReadOnlyList<VideoResolutionPreset> AvailableResolutions { get; }
     public IReadOnlyList<ReelOrientation> AvailableOrientations { get; }
@@ -296,9 +307,6 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public IReadOnlyList<EditorSettingOption<EditorPreviewQuality>> AvailablePreviewQualities { get; }
     public IReadOnlyList<EditorTransitionKind> AvailableTransitionKinds { get; }
 
-    /// <summary>
-    /// True when the timeline contains at least one clip (used to confirm before Module 2 handoff overwrites it).
-    /// </summary>
     public bool HasAnyClips => _timelineDocument.Clips.Count > 0;
 
     public EditorTimelineDocument TimelineDocument
@@ -352,7 +360,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             if (_timelineDocument.ResolutionPreset != value)
             {
                 _engine.UpdateDocumentProperties(d => d with { ResolutionPreset = value });
-                SyncFromEngine(refreshPreview: false);
+                SyncFromEngine(refreshPreview: true);
             }
         }
     }
@@ -365,7 +373,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             if (_timelineDocument.Orientation != value)
             {
                 _engine.UpdateDocumentProperties(d => d with { Orientation = value });
-                SyncFromEngine(refreshPreview: false);
+                SyncFromEngine(refreshPreview: true);
             }
         }
     }
@@ -391,7 +399,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             if (_timelineDocument.ScalingMode != value)
             {
                 _engine.UpdateDocumentProperties(d => d with { ScalingMode = value });
-                SyncFromEngine(refreshPreview: false);
+                SyncFromEngine(refreshPreview: true);
             }
         }
     }
@@ -405,15 +413,40 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged();
                 _onQuickPreviewQualityChanged(value.Value);
-                _lastPreviewCacheKey = null;
-                SchedulePlayheadPreviewRefresh();
+                RequestPreviewFrameRefresh(highQuality: !IsPlaying);
             }
         }
     }
 
-    /// <summary>
-    /// Aspect ratio box dimensions for the Preview Monitor Viewbox (9:16 portrait vs. 16:9 landscape).
-    /// </summary>
+    public bool IsPlaying
+    {
+        get => _isPlaying;
+        private set
+        {
+            if (SetProperty(ref _isPlaying, value))
+            {
+                OnPropertyChanged(nameof(PlayPauseButtonText));
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public string PlayPauseButtonText => IsPlaying
+        ? (Math.Abs(_activeShuttleRate - 1.0) > 0.05 ? $"⏸ Pause ({_activeShuttleRate:+0.#;-0.#}x)" : "⏸ Pause")
+        : "▶ Play";
+
+    public bool IsLooping
+    {
+        get => _isLooping;
+        set
+        {
+            if (SetProperty(ref _isLooping, value))
+            {
+                _playbackEngine.IsLooping = value;
+            }
+        }
+    }
+
     public double PreviewAspectWidth => _timelineDocument.Orientation == ReelOrientation.Landscape16x9 ? 640.0 : 360.0;
     public double PreviewAspectHeight => _timelineDocument.Orientation == ReelOrientation.Landscape16x9 ? 360.0 : 640.0;
 
@@ -423,7 +456,17 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         {
             (int w, int h) = ReelFormatCatalog.GetTargetDimensions(_timelineDocument.ResolutionPreset, _timelineDocument.Orientation);
             string fps = ReelFormatCatalog.GetFrameRateDisplayName(_timelineDocument.FrameRate);
-            return $"{w}x{h} @ {fps} | Stage 3A Playhead Frame Preview (Real-Time Option B Engine in Stage 3B)";
+            EditorPlaybackTelemetry t = _lastTelemetry;
+
+            if (!t.IsNativeEngineReady)
+            {
+                return $"{w}x{h} @ {fps} | Fallback Mode (Install FFmpeg 8.1 Shared DLLs in Video Editor Settings)";
+            }
+
+            string proxyTag = t.IsProxyActive ? " | PROXY" : string.Empty;
+            string fpsLive = t.IsPlaying && t.MeasuredFps > 0.1 ? $" | {t.MeasuredFps:0.0} fps" : string.Empty;
+            string audioPart = t.IsPlaying ? $" | {t.ActiveAudioBackendLabel}" : string.Empty;
+            return $"{w}x{h} @ {fps} | Live: {t.ActiveDecoderLabel} + {t.ActiveSkiaBackendLabel}{proxyTag}{fpsLive}{audioPart}";
         }
     }
 
@@ -432,6 +475,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         get => _selectedClipId;
         set
         {
+            if (!string.Equals(_selectedClipId, value, StringComparison.OrdinalIgnoreCase))
+            {
+                _engine.CommitLiveClipEdit();
+            }
+
             if (SetProperty(ref _selectedClipId, value))
             {
                 LoadSelectedClipIntoInspector();
@@ -549,7 +597,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _statusText, value);
     }
 
-    // --- Inspector Properties ---
+    // --- Inspector Properties (Live Preview + Coalesced Undo) ---
     public string InspectorClipName { get => _inspectorClipName; set => SetProperty(ref _inspectorClipName, value); }
     public string InspectorClipKindLabel { get => _inspectorClipKindLabel; private set => SetProperty(ref _inspectorClipKindLabel, value); }
     public string InspectorSourcePath { get => _inspectorSourcePath; private set => SetProperty(ref _inspectorSourcePath, value); }
@@ -557,30 +605,169 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public string InspectorStartText { get => _inspectorStartText; set => SetProperty(ref _inspectorStartText, value); }
     public string InspectorDurationText { get => _inspectorDurationText; set => SetProperty(ref _inspectorDurationText, value); }
     public string InspectorSourceRangeText { get => _inspectorSourceRangeText; private set => SetProperty(ref _inspectorSourceRangeText, value); }
-    public double InspectorSpeed { get => _inspectorSpeed; set => SetProperty(ref _inspectorSpeed, value); }
-    public double InspectorVolume { get => _inspectorVolume; set => SetProperty(ref _inspectorVolume, value); }
-    public bool InspectorIsMuted { get => _inspectorIsMuted; set => SetProperty(ref _inspectorIsMuted, value); }
     public string InspectorFadeInText { get => _inspectorFadeInText; set => SetProperty(ref _inspectorFadeInText, value); }
     public string InspectorFadeOutText { get => _inspectorFadeOutText; set => SetProperty(ref _inspectorFadeOutText, value); }
-    public string InspectorTextContent { get => _inspectorTextContent; set => SetProperty(ref _inspectorTextContent, value); }
-    public string InspectorTextFontFamily { get => _inspectorTextFontFamily; set => SetProperty(ref _inspectorTextFontFamily, value); }
-    public string InspectorTextFontSizeText { get => _inspectorTextFontSizeText; set => SetProperty(ref _inspectorTextFontSizeText, value); }
-    public string InspectorTextColorHex { get => _inspectorTextColorHex; set => SetProperty(ref _inspectorTextColorHex, value); }
-    public string InspectorTextBgColorHex { get => _inspectorTextBgColorHex; set => SetProperty(ref _inspectorTextBgColorHex, value); }
-    public bool InspectorTextBold { get => _inspectorTextBold; set => SetProperty(ref _inspectorTextBold, value); }
-    public double InspectorTextPosX { get => _inspectorTextPosX; set => SetProperty(ref _inspectorTextPosX, value); }
-    public double InspectorTextPosY { get => _inspectorTextPosY; set => SetProperty(ref _inspectorTextPosY, value); }
-    public double InspectorBrightness { get => _inspectorBrightness; set => SetProperty(ref _inspectorBrightness, value); }
-    public double InspectorContrast { get => _inspectorContrast; set => SetProperty(ref _inspectorContrast, value); }
-    public double InspectorSaturation { get => _inspectorSaturation; set => SetProperty(ref _inspectorSaturation, value); }
-    public double InspectorExposure { get => _inspectorExposure; set => SetProperty(ref _inspectorExposure, value); }
-    public double InspectorTemperature { get => _inspectorTemperature; set => SetProperty(ref _inspectorTemperature, value); }
-    public double InspectorScale { get => _inspectorScale; set => SetProperty(ref _inspectorScale, value); }
-    public double InspectorRotation { get => _inspectorRotation; set => SetProperty(ref _inspectorRotation, value); }
-    public double InspectorOpacity { get => _inspectorOpacity; set => SetProperty(ref _inspectorOpacity, value); }
     public EditorTransitionKind InspectorTransitionInKind { get => _inspectorTransitionInKind; set => SetProperty(ref _inspectorTransitionInKind, value); }
     public EditorTransitionKind InspectorTransitionOutKind { get => _inspectorTransitionOutKind; set => SetProperty(ref _inspectorTransitionOutKind, value); }
     public string InspectorTransitionDurationText { get => _inspectorTransitionDurationText; set => SetProperty(ref _inspectorTransitionDurationText, value); }
+
+    public double InspectorSpeed
+    {
+        get => _inspectorSpeed;
+        set { if (SetProperty(ref _inspectorSpeed, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: true); }
+    }
+
+    public double InspectorVolume
+    {
+        get => _inspectorVolume;
+        set { if (SetProperty(ref _inspectorVolume, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public bool InspectorIsMuted
+    {
+        get => _inspectorIsMuted;
+        set
+        {
+            if (SetProperty(ref _inspectorIsMuted, value))
+            {
+                ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+                CommitInspectorLiveGesture("Toggled clip mute.");
+            }
+        }
+    }
+
+    public string InspectorTextContent
+    {
+        get => _inspectorTextContent;
+        set { if (SetProperty(ref _inspectorTextContent, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public string InspectorTextFontFamily
+    {
+        get => _inspectorTextFontFamily;
+        set { if (SetProperty(ref _inspectorTextFontFamily, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public string InspectorTextFontSizeText
+    {
+        get => _inspectorTextFontSizeText;
+        set { if (SetProperty(ref _inspectorTextFontSizeText, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public string InspectorTextColorHex
+    {
+        get => _inspectorTextColorHex;
+        set { if (SetProperty(ref _inspectorTextColorHex, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public string InspectorTextBgColorHex
+    {
+        get => _inspectorTextBgColorHex;
+        set { if (SetProperty(ref _inspectorTextBgColorHex, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public string InspectorTextOutlineColorHex
+    {
+        get => _inspectorTextOutlineColorHex;
+        set { if (SetProperty(ref _inspectorTextOutlineColorHex, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorTextOutlineThickness
+    {
+        get => _inspectorTextOutlineThickness;
+        set { if (SetProperty(ref _inspectorTextOutlineThickness, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public bool InspectorTextBold
+    {
+        get => _inspectorTextBold;
+        set
+        {
+            if (SetProperty(ref _inspectorTextBold, value))
+            {
+                ApplyLiveInspectorUpdate(refreshTimelineUi: false);
+                CommitInspectorLiveGesture("Toggled bold text.");
+            }
+        }
+    }
+
+    public double InspectorTextPosX
+    {
+        get => _inspectorTextPosX;
+        set { if (SetProperty(ref _inspectorTextPosX, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorTextPosY
+    {
+        get => _inspectorTextPosY;
+        set { if (SetProperty(ref _inspectorTextPosY, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorBrightness
+    {
+        get => _inspectorBrightness;
+        set { if (SetProperty(ref _inspectorBrightness, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorContrast
+    {
+        get => _inspectorContrast;
+        set { if (SetProperty(ref _inspectorContrast, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorSaturation
+    {
+        get => _inspectorSaturation;
+        set { if (SetProperty(ref _inspectorSaturation, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorExposure
+    {
+        get => _inspectorExposure;
+        set { if (SetProperty(ref _inspectorExposure, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorTemperature
+    {
+        get => _inspectorTemperature;
+        set { if (SetProperty(ref _inspectorTemperature, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorTint
+    {
+        get => _inspectorTint;
+        set { if (SetProperty(ref _inspectorTint, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorScale
+    {
+        get => _inspectorScale;
+        set { if (SetProperty(ref _inspectorScale, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorPositionX
+    {
+        get => _inspectorPositionX;
+        set { if (SetProperty(ref _inspectorPositionX, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorPositionY
+    {
+        get => _inspectorPositionY;
+        set { if (SetProperty(ref _inspectorPositionY, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorRotation
+    {
+        get => _inspectorRotation;
+        set { if (SetProperty(ref _inspectorRotation, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
+
+    public double InspectorOpacity
+    {
+        get => _inspectorOpacity;
+        set { if (SetProperty(ref _inspectorOpacity, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: false); }
+    }
 
     public ICommand AddVideoTrackCommand => _addVideoTrackCommand;
     public ICommand AddAudioTrackCommand => _addAudioTrackCommand;
@@ -588,20 +775,82 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public ICommand AddTextClipCommand => _addTextClipCommand;
     public ICommand AddMediaFilesCommand => _addMediaFilesCommand;
     public ICommand AddSelectedBinItemToTimelineCommand => _addSelectedBinItemToTimelineCommand;
+    public ICommand GenerateSelectedProxyCommand => _generateSelectedProxyCommand;
     public ICommand RemoveSelectedBinItemCommand => _removeSelectedBinItemCommand;
     public ICommand SplitAtPlayheadCommand => _splitAtPlayheadCommand;
     public ICommand DuplicateSelectedClipCommand => _duplicateSelectedClipCommand;
     public ICommand DeleteSelectedClipCommand => _deleteSelectedClipCommand;
     public ICommand UndoCommand => _undoCommand;
     public ICommand RedoCommand => _redoCommand;
+    public ICommand TogglePlayPauseCommand => _togglePlayPauseCommand;
+    public ICommand StopPlaybackCommand => _stopPlaybackCommand;
     public ICommand JumpToStartCommand => _jumpToStartCommand;
+    public ICommand JumpToEndCommand => _jumpToEndCommand;
     public ICommand StepBackFrameCommand => _stepBackFrameCommand;
     public ICommand StepForwardFrameCommand => _stepForwardFrameCommand;
+    public ICommand ShuttleReverseCommand => _shuttleReverseCommand;
+    public ICommand ShuttlePauseCommand => _shuttlePauseCommand;
+    public ICommand ShuttleForwardCommand => _shuttleForwardCommand;
     public ICommand NewTimelineCommand => _newTimelineCommand;
     public ICommand ApplyInspectorChangesCommand => _applyInspectorChangesCommand;
     public ICommand ResetAdjustmentsCommand => _resetAdjustmentsCommand;
     public ICommand SaveProjectCommand => _saveProjectCommand;
     public ICommand LoadProjectCommand => _loadProjectCommand;
+
+    /// <summary>
+    /// Marks the start of a live slider drag or text edit gesture so Undo coalesces into one snapshot.
+    /// </summary>
+    public void BeginInspectorLiveGesture()
+    {
+        if (!_isLoadingInspector && HasSelectedClip)
+        {
+            _engine.BeginLiveClipEdit();
+        }
+    }
+
+    /// <summary>
+    /// Commits any pending live Inspector edits as a single Undo snapshot when the gesture ends.
+    /// </summary>
+    public void CommitInspectorLiveGesture(string? summaryMessage = null)
+    {
+        if (_isLoadingInspector)
+        {
+            return;
+        }
+
+        EditorCommandResult result = _engine.CommitLiveClipEdit(summaryMessage);
+        if (result.Succeeded)
+        {
+            SyncFromEngine(refreshPreview: false);
+            StatusText = result.Message;
+        }
+    }
+
+    /// <summary>
+    /// Pauses Module 3 playback cleanly when Module 2 starts playing or when switching tabs.
+    /// </summary>
+    public void PauseFromExternalPlayer()
+    {
+        if (IsPlaying)
+        {
+            _playbackEngine.Pause();
+        }
+    }
+
+    /// <summary>
+    /// Re-initializes the native FFmpeg Shared runtime immediately after DLLs are downloaded in Settings.
+    /// </summary>
+    public void NotifyNativeRuntimeUpdated()
+    {
+        FfmpegNativeLoadResult check = _playbackEngine.RefreshNativeRuntimeStatus();
+        _lastTelemetry = _playbackEngine.BuildTelemetry();
+        OnPropertyChanged(nameof(PreviewCanvasHint));
+        if (check.IsReady)
+        {
+            StatusText = $"Real-time video engine activated: {check.NativeVersionSummary}";
+            RequestPreviewFrameRefresh(highQuality: true);
+        }
+    }
 
     /// <summary>
     /// Applies updated Video Editor Settings from the Video Editor Settings tab without resetting the timeline.
@@ -610,13 +859,22 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     {
         VideoEditorSettings normalized = VideoEditorSettings.NormalizeOrDefault(settings);
         _engine.SetUndoHistoryLimit(normalized.UndoHistoryLimit);
+        _playbackEngine.ApplySettings(normalized);
+
         if (_quickPreviewQuality != normalized.PreviewQuality)
         {
             _quickPreviewQuality = normalized.PreviewQuality;
             OnPropertyChanged(nameof(SelectedQuickPreviewQuality));
-            _lastPreviewCacheKey = null;
-            SchedulePlayheadPreviewRefresh();
         }
+
+        if (normalized.AutoProxy4KClips)
+        {
+            TriggerAutoProxiesForDocument(_engine.CurrentDocument);
+        }
+
+        _lastTelemetry = _playbackEngine.BuildTelemetry();
+        OnPropertyChanged(nameof(PreviewCanvasHint));
+        RequestPreviewFrameRefresh(highQuality: !IsPlaying);
     }
 
     /// <summary>
@@ -624,6 +882,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     /// </summary>
     public EditorTimelineDocument? GetDocumentForPersistence()
     {
+        _engine.CommitLiveClipEdit();
         if (_timelineDocument.Clips.Count == 0 && _timelineDocument.MediaBin.Count == 0)
         {
             return null;
@@ -634,10 +893,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Loads a timeline document from .rkmproj v2.0 or a one-way Module 2 handoff.
-    /// When <paramref name="document"/> is null (legacy v1.0 .rkmproj), resets Module 3 cleanly to an empty starter timeline.
     /// </summary>
     public void LoadTimelineDocument(EditorTimelineDocument? document, string statusMessage)
     {
+        _playbackEngine.ReleaseMediaHandles();
+
         VideoEditorSettings settings = _getEditorSettings();
         EditorTimelineDocument target = document ?? EditorTimelineDocument.CreateStarter(
             snapToBeats: settings.DefaultSnapToBeats,
@@ -650,7 +910,6 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _horizontalOffsetSeconds = 0.0;
         _snapToBeats = target.SnapToBeats;
         _rippleEdit = target.RippleEdit;
-        _lastPreviewCacheKey = null;
 
         OnPropertyChanged(nameof(SelectedClipId));
         OnPropertyChanged(nameof(PlayheadSeconds));
@@ -661,6 +920,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(RippleEdit));
 
         SyncFromEngine(refreshPreview: true);
+        if (settings.AutoProxy4KClips)
+        {
+            TriggerAutoProxiesForDocument(_engine.CurrentDocument);
+        }
+
         StatusText = statusMessage;
     }
 
@@ -685,6 +949,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             int addedToBin = 0;
             int addedToTimelineCount = 0;
             int skippedCount = 0;
+            int autoProxiesQueued = 0;
             double cursorStart = preferredStartSeconds ?? _playheadSeconds;
 
             foreach (string rawPath in filePaths)
@@ -707,7 +972,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
                 else
                 {
                     EditorProbedMediaInfo probed = await Task.Run(
-                        () => _previewService.ProbeMediaAsync(normalized, settings.DefaultStillDurationSeconds, CancellationToken.None));
+                        () => _probeService.ProbeMediaAsync(normalized, settings.DefaultStillDurationSeconds, CancellationToken.None));
 
                     binItem = new EditorMediaBinItem(
                         Id: $"bin-{Guid.NewGuid():N}",
@@ -718,12 +983,21 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
                         HasAudioStream: probed.HasAudioStream,
                         Width: probed.Width,
                         Height: probed.Height,
-                        Fps: probed.Fps);
+                        Fps: probed.Fps,
+                        VideoCodec: probed.VideoCodec);
 
                     EditorCommandResult binRes = _engine.AddMediaBinItem(binItem);
                     if (binRes.Succeeded)
                     {
                         addedToBin++;
+                    }
+                }
+
+                if (settings.AutoProxy4KClips && EditorProxyService.ShouldAutoProxy(binItem))
+                {
+                    if (_proxyService.EnqueueProxyGeneration(binItem.FilePath))
+                    {
+                        autoProxiesQueued++;
                     }
                 }
 
@@ -766,14 +1040,100 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             }
 
             SyncFromEngine(refreshPreview: true);
-            StatusText = addToTimeline
+            string proxySuffix = autoProxiesQueued > 0 ? $" | Queued {autoProxiesQueued} background 4K/HEVC proxy job(s)." : string.Empty;
+            StatusText = (addToTimeline
                 ? $"Placed {addedToTimelineCount} clip(s) on timeline ({addedToBin} new in Media Bin{(skippedCount > 0 ? $", {skippedCount} unsupported skipped" : string.Empty)})."
-                : $"Added {addedToBin} media item(s) to Editor Media Bin{(skippedCount > 0 ? $" ({skippedCount} unsupported/duplicate skipped)" : string.Empty)}.";
+                : $"Added {addedToBin} media item(s) to Editor Media Bin{(skippedCount > 0 ? $" ({skippedCount} unsupported/duplicate skipped)" : string.Empty)}.")
+                + proxySuffix;
         }
         finally
         {
             IsBusyImporting = false;
         }
+    }
+
+    // --- Transport Controls (Space, Stop, Loop, Home/End, J/K/L) ---
+    private void TogglePlayPause()
+    {
+        if (IsPlaying)
+        {
+            PausePlayback();
+            return;
+        }
+
+        StartPlaybackAtRate(1.0);
+    }
+
+    private void PausePlayback()
+    {
+        if (IsPlaying)
+        {
+            _playbackEngine.Pause();
+            StatusText = $"Paused at {PlayheadTimecodeText}.";
+        }
+    }
+
+    private void StopPlayback()
+    {
+        _playbackEngine.Stop();
+        SetPlayheadSeconds(0.0);
+        StatusText = "Stopped playback (00:00:00).";
+    }
+
+    private void ShuttleReverse()
+    {
+        if (!HasAnyClips)
+        {
+            return;
+        }
+
+        double nextRate = !IsPlaying || _activeShuttleRate >= 0.0
+            ? -1.0
+            : Math.Max(-4.0, _activeShuttleRate * 2.0);
+        StartPlaybackAtRate(nextRate);
+    }
+
+    private void ShuttleForward()
+    {
+        if (!HasAnyClips)
+        {
+            return;
+        }
+
+        double nextRate = !IsPlaying || _activeShuttleRate <= 0.0
+            ? 1.0
+            : Math.Min(4.0, _activeShuttleRate * 2.0);
+        StartPlaybackAtRate(nextRate);
+    }
+
+    private void StartPlaybackAtRate(double rate)
+    {
+        _engine.CommitLiveClipEdit();
+        PlaybackStarted?.Invoke(this, EventArgs.Empty);
+
+        if (IsPlaying)
+        {
+            _activeShuttleRate = rate;
+            _playbackEngine.SetShuttleRate(_engine.CurrentDocument, _playheadSeconds, rate);
+            OnPropertyChanged(nameof(PlayPauseButtonText));
+            StatusText = $"Shuttle playback {rate:+0.#;-0.#}x.";
+            return;
+        }
+
+        bool started = _playbackEngine.StartPlayback(_engine.CurrentDocument, _playheadSeconds, rate);
+        if (!started)
+        {
+            string? fallbackReason = _playbackEngine.FallbackNotice;
+            StatusText = !string.IsNullOrWhiteSpace(fallbackReason)
+                ? $"Real-time playback unavailable: {fallbackReason}"
+                : "Cannot start playback on an empty timeline.";
+            return;
+        }
+
+        _activeShuttleRate = rate;
+        StatusText = Math.Abs(rate - 1.0) < 0.05
+            ? "Playing timeline in real time (Space to pause, J/K/L to shuttle)."
+            : $"Shuttle playback {rate:+0.#;-0.#}x (K or Space to pause).";
     }
 
     // --- Event Handlers from MultiTrackTimelineControl ---
@@ -800,7 +1160,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             playheadSeconds: _playheadSeconds);
 
         StatusText = result.Message;
-        SyncFromEngine(refreshPreview: true);
+        SyncFromEngine(refreshPreview: result.Succeeded);
     }
 
     public void HandleClipTrimmed(TimelineClipTrimmedEventArgs e)
@@ -811,7 +1171,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             : _engine.TrimClipRight(e.ClipId, e.NewBoundarySeconds, SnapToBeats, threshold, _playheadSeconds, RippleEdit);
 
         StatusText = result.Message;
-        SyncFromEngine(refreshPreview: true);
+        SyncFromEngine(refreshPreview: result.Succeeded);
     }
 
     public void HandleTrackMuteToggle(string trackId) => ExecuteTrackCommand(_engine.ToggleTrackMute(trackId));
@@ -883,6 +1243,26 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         }
 
         SyncFromEngine(refreshPreview: true);
+    }
+
+    private void GenerateProxyForSelectedBinItem()
+    {
+        if (SelectedMediaBinItem is not { IsFileAvailable: true, Kind: EditorClipKind.Video } binVm)
+        {
+            return;
+        }
+
+        if (_proxyService.TryGetReadyProxyPath(binVm.FilePath, out _))
+        {
+            binVm.ProxyState = EditorProxyState.Ready;
+            StatusText = $"Lightweight proxy is already ready for '{binVm.DisplayName}'.";
+            return;
+        }
+
+        bool queued = _proxyService.EnqueueProxyGeneration(binVm.FilePath);
+        StatusText = queued
+            ? $"Queued background proxy generation for '{binVm.DisplayName}' (stored strictly inside cache\\proxies; original untouched)."
+            : $"Proxy for '{binVm.DisplayName}' is already queued or generating.";
     }
 
     private void RemoveSelectedBinItem()
@@ -1048,6 +1428,32 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         LoadTimelineDocument(null, "Created a new empty Module 3 timeline.");
     }
 
+    private void ApplyLiveInspectorUpdate(bool refreshTimelineUi)
+    {
+        if (_isLoadingInspector || string.IsNullOrWhiteSpace(_selectedClipId))
+        {
+            return;
+        }
+
+        EditorCommandResult res = _engine.UpdateClipPropertiesLive(_selectedClipId, BuildUpdatedClipFromLiveInspector);
+        if (!res.Succeeded)
+        {
+            return;
+        }
+
+        _playbackEngine.UpdateDocument(_engine.CurrentDocument);
+        if (refreshTimelineUi)
+        {
+            TimelineDocument = _engine.CurrentDocument;
+            RefreshSelectedClipTimingSummary();
+        }
+
+        if (!IsPlaying)
+        {
+            RequestPreviewFrameRefresh(highQuality: false);
+        }
+    }
+
     private void ApplyInspectorChanges()
     {
         if (_isLoadingInspector || string.IsNullOrWhiteSpace(_selectedClipId))
@@ -1073,44 +1479,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
 
         EditorCommandResult result = _engine.UpdateClipProperties(_selectedClipId, clip =>
         {
-            EditorTextOverlay? nextText = clip.TextOverlay;
-            if (clip.Kind == EditorClipKind.Text)
-            {
-                double fontSize = TryParseDecimal(InspectorTextFontSizeText, out double fs) ? Math.Clamp(fs, 8.0, 300.0) : 56.0;
-                string safeText = (InspectorTextContent ?? string.Empty);
-                if (safeText.Length > EditorTimelineValidator.MaxTextLength)
-                {
-                    safeText = safeText[..EditorTimelineValidator.MaxTextLength];
-                }
-
-                nextText = new EditorTextOverlay(
-                    Text: string.IsNullOrWhiteSpace(safeText) ? "Title" : safeText,
-                    FontFamily: string.IsNullOrWhiteSpace(InspectorTextFontFamily) ? "Segoe UI" : InspectorTextFontFamily.Trim(),
-                    FontSize: fontSize,
-                    TextColorHex: SanitizeHexColor(InspectorTextColorHex, "#FFFFFF"),
-                    BackgroundColorHex: SanitizeHexColor(InspectorTextBgColorHex, "#99000000"),
-                    OutlineColorHex: clip.EffectiveTextOverlay.OutlineColorHex,
-                    OutlineThickness: clip.EffectiveTextOverlay.OutlineThickness,
-                    IsBold: InspectorTextBold,
-                    PositionX: Math.Clamp(InspectorTextPosX, 0.0, 1.0),
-                    PositionY: Math.Clamp(InspectorTextPosY, 0.0, 1.0));
-            }
-
-            EditorClipAdjustments? nextAdj = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage
-                ? new EditorClipAdjustments(
-                    Brightness: Math.Clamp(InspectorBrightness, -1.0, 1.0),
-                    Contrast: Math.Clamp(InspectorContrast, 0.0, 3.0),
-                    Saturation: Math.Clamp(InspectorSaturation, 0.0, 3.0),
-                    Exposure: Math.Clamp(InspectorExposure, -2.0, 2.0),
-                    Temperature: Math.Clamp(InspectorTemperature, -1.0, 1.0),
-                    Tint: clip.EffectiveAdjustments.Tint,
-                    Scale: Math.Clamp(InspectorScale, 0.1, 5.0),
-                    PositionX: clip.EffectiveAdjustments.PositionX,
-                    PositionY: clip.EffectiveAdjustments.PositionY,
-                    RotationDegrees: Math.Clamp(InspectorRotation, -360.0, 360.0),
-                    Opacity: Math.Clamp(InspectorOpacity, 0.0, 1.0))
-                : clip.Adjustments;
-
+            EditorClip liveUpdated = BuildUpdatedClipFromLiveInspector(clip);
             EditorClipTransition? nextTransIn = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage
                 ? new EditorClipTransition(InspectorTransitionInKind, transDur)
                 : clip.TransitionIn;
@@ -1119,25 +1488,77 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
                 ? new EditorClipTransition(InspectorTransitionOutKind, transDur)
                 : clip.TransitionOut;
 
-            return clip with
+            return liveUpdated with
             {
                 DisplayName = string.IsNullOrWhiteSpace(InspectorClipName) ? clip.DisplayName : InspectorClipName.Trim(),
                 TimelineStartSeconds = startSec,
                 DurationSeconds = durSec,
-                Speed = InspectorSpeed,
-                Volume = InspectorVolume,
-                IsMuted = InspectorIsMuted,
                 FadeInSeconds = fadeIn,
                 FadeOutSeconds = fadeOut,
-                TextOverlay = nextText,
-                Adjustments = nextAdj,
                 TransitionIn = nextTransIn,
                 TransitionOut = nextTransOut
             };
         });
 
-        StatusText = result.Message;
-        SyncFromEngine(refreshPreview: true);
+        if (result.Succeeded)
+        {
+            StatusText = result.Message;
+            SyncFromEngine(refreshPreview: true);
+        }
+        else if (!string.Equals(result.Message, "No clip properties changed.", StringComparison.Ordinal))
+        {
+            StatusText = result.Message;
+        }
+    }
+
+    private EditorClip BuildUpdatedClipFromLiveInspector(EditorClip clip)
+    {
+        EditorTextOverlay? nextText = clip.TextOverlay;
+        if (clip.Kind == EditorClipKind.Text)
+        {
+            double fontSize = TryParseDecimal(InspectorTextFontSizeText, out double fs) ? Math.Clamp(fs, 8.0, 300.0) : 56.0;
+            string safeText = InspectorTextContent ?? string.Empty;
+            if (safeText.Length > EditorTimelineValidator.MaxTextLength)
+            {
+                safeText = safeText[..EditorTimelineValidator.MaxTextLength];
+            }
+
+            nextText = new EditorTextOverlay(
+                Text: string.IsNullOrWhiteSpace(safeText) ? "Title" : safeText,
+                FontFamily: string.IsNullOrWhiteSpace(InspectorTextFontFamily) ? "Segoe UI" : InspectorTextFontFamily.Trim(),
+                FontSize: fontSize,
+                TextColorHex: SanitizeHexColor(InspectorTextColorHex, "#FFFFFF"),
+                BackgroundColorHex: SanitizeHexColor(InspectorTextBgColorHex, "#99000000"),
+                OutlineColorHex: SanitizeHexColor(InspectorTextOutlineColorHex, "#000000"),
+                OutlineThickness: Math.Clamp(InspectorTextOutlineThickness, 0.0, 20.0),
+                IsBold: InspectorTextBold,
+                PositionX: Math.Clamp(InspectorTextPosX, 0.0, 1.0),
+                PositionY: Math.Clamp(InspectorTextPosY, 0.0, 1.0));
+        }
+
+        EditorClipAdjustments? nextAdj = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage
+            ? new EditorClipAdjustments(
+                Brightness: Math.Clamp(InspectorBrightness, -1.0, 1.0),
+                Contrast: Math.Clamp(InspectorContrast, 0.0, 3.0),
+                Saturation: Math.Clamp(InspectorSaturation, 0.0, 3.0),
+                Exposure: Math.Clamp(InspectorExposure, -2.0, 2.0),
+                Temperature: Math.Clamp(InspectorTemperature, -1.0, 1.0),
+                Tint: Math.Clamp(InspectorTint, -1.0, 1.0),
+                Scale: Math.Clamp(InspectorScale, 0.1, 5.0),
+                PositionX: Math.Clamp(InspectorPositionX, -2.0, 2.0),
+                PositionY: Math.Clamp(InspectorPositionY, -2.0, 2.0),
+                RotationDegrees: Math.Clamp(InspectorRotation, -360.0, 360.0),
+                Opacity: Math.Clamp(InspectorOpacity, 0.0, 1.0))
+            : clip.Adjustments;
+
+        return clip with
+        {
+            Speed = InspectorSpeed,
+            Volume = InspectorVolume,
+            IsMuted = InspectorIsMuted,
+            TextOverlay = nextText,
+            Adjustments = nextAdj
+        };
     }
 
     private void ResetSelectedClipAdjustments()
@@ -1163,12 +1584,21 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             _engine.UpdateViewportState(playheadSeconds: clamped);
             OnPropertyChanged(nameof(PlayheadTimecodeText));
             RaiseCommandStates();
-            SchedulePlayheadPreviewRefresh();
+
+            if (!_isUpdatingPlayheadFromEngine)
+            {
+                _playbackEngine.SeekTo(_engine.CurrentDocument, clamped);
+            }
         }
     }
 
     private void StepPlayheadByFrames(int frameDelta)
     {
+        if (IsPlaying)
+        {
+            _playbackEngine.Pause();
+        }
+
         double fps = ReelFormatCatalog.ToFramesPerSecond(_timelineDocument.FrameRate);
         double stepSec = 1.0 / Math.Max(1.0, fps);
         SetPlayheadSeconds(_playheadSeconds + (frameDelta * stepSec));
@@ -1178,8 +1608,8 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     {
         EditorTimelineDocument doc = _engine.CurrentDocument;
         TimelineDocument = doc;
+        _playbackEngine.UpdateDocument(doc);
 
-        // Reconcile offline source media files cleanly without crashing.
         var offline = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (EditorClip clip in doc.Clips)
         {
@@ -1192,12 +1622,14 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
 
         OfflineClipIds = offline;
 
-        // Rebuild Media Bin rows preserving selection if present.
         string? prevBinId = SelectedMediaBinItem?.Id;
         MediaBinItems.Clear();
         foreach (EditorMediaBinItem item in doc.MediaBin)
         {
-            MediaBinItems.Add(new EditorMediaBinItemViewModel(item));
+            EditorProxyState proxyState = item.Kind == EditorClipKind.Video
+                ? _proxyService.GetProxyState(item.FilePath)
+                : EditorProxyState.None;
+            MediaBinItems.Add(new EditorMediaBinItemViewModel(item, proxyState));
         }
 
         if (!string.IsNullOrWhiteSpace(prevBinId))
@@ -1215,9 +1647,20 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         LoadSelectedClipIntoInspector();
         RaiseCommandStates();
 
-        if (refreshPreview)
+        if (refreshPreview && !IsPlaying)
         {
-            SchedulePlayheadPreviewRefresh();
+            RequestPreviewFrameRefresh(highQuality: true);
+        }
+    }
+
+    private void TriggerAutoProxiesForDocument(EditorTimelineDocument doc)
+    {
+        foreach (EditorMediaBinItem item in doc.MediaBin)
+        {
+            if (EditorProxyService.ShouldAutoProxy(item))
+            {
+                _proxyService.EnqueueProxyGeneration(item.FilePath);
+            }
         }
     }
 
@@ -1267,6 +1710,8 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             InspectorTextFontSizeText = text.FontSize.ToString("0.#", CultureInfo.InvariantCulture);
             InspectorTextColorHex = text.TextColorHex;
             InspectorTextBgColorHex = text.BackgroundColorHex;
+            InspectorTextOutlineColorHex = text.OutlineColorHex;
+            InspectorTextOutlineThickness = text.OutlineThickness;
             InspectorTextBold = text.IsBold;
             InspectorTextPosX = text.PositionX;
             InspectorTextPosY = text.PositionY;
@@ -1277,7 +1722,10 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             InspectorSaturation = adj.Saturation;
             InspectorExposure = adj.Exposure;
             InspectorTemperature = adj.Temperature;
+            InspectorTint = adj.Tint;
             InspectorScale = adj.Scale;
+            InspectorPositionX = adj.PositionX;
+            InspectorPositionY = adj.PositionY;
             InspectorRotation = adj.RotationDegrees;
             InspectorOpacity = adj.Opacity;
 
@@ -1296,159 +1744,120 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void SchedulePlayheadPreviewRefresh()
+    private void RefreshSelectedClipTimingSummary()
+    {
+        EditorClip? clip = GetSelectedClip();
+        if (clip is null)
+        {
+            return;
+        }
+
+        _isLoadingInspector = true;
+        try
+        {
+            InspectorDurationText = clip.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+            InspectorSourceRangeText = clip.Kind is EditorClipKind.Video or EditorClipKind.Audio
+                ? $"Source In: {clip.SourceInSeconds:0.##}s  |  Out: {clip.SourceOutSeconds:0.##}s  |  Total: {clip.SourceTotalDurationSeconds:0.##}s"
+                : $"Unbounded duration ({clip.Kind})";
+        }
+        finally
+        {
+            _isLoadingInspector = false;
+        }
+    }
+
+    private void RequestPreviewFrameRefresh(bool highQuality)
     {
         if (_disposed)
         {
             return;
         }
 
-        // Update text overlays instantaneously on the UI thread.
-        IReadOnlyList<EditorClip> visibleTexts = _engine.GetVisibleTextClipsAtTime(_playheadSeconds);
-        VisibleTextOverlays.Clear();
-        foreach (EditorClip textClip in visibleTexts)
-        {
-            VisibleTextOverlays.Add(new PreviewTextOverlayItem(textClip));
-        }
-
-        EditorClip? activeVisual = _engine.GetVisibleVideoClipAtTime(_playheadSeconds);
-        if (activeVisual is null)
-        {
-            CancelPendingPreviewTask();
-            _lastPreviewCacheKey = null;
-            PreviewFrameImage = null;
-            PreviewOverlayMessage = _timelineDocument.Clips.Count == 0
-                ? "Timeline empty — drag media here, click '+ Text', or use 'Send to Video Editor' from Module 2."
-                : $"No active video/still clip at {PlayheadTimecodeText}.";
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(activeVisual.SourceFilePath) || !File.Exists(activeVisual.SourceFilePath))
-        {
-            CancelPendingPreviewTask();
-            _lastPreviewCacheKey = null;
-            PreviewFrameImage = null;
-            PreviewOverlayMessage = $"[OFFLINE] Source file missing: '{activeVisual.DisplayName}'.";
-            return;
-        }
-
-        double sourceTs = activeVisual.MapTimelineToSourceSeconds(_playheadSeconds);
-        int maxWidth = _getEditorSettings().GetPreviewMaxWidthPixels();
-        // Quantize video scrub cache key to 40ms buckets to avoid re-invoking FFmpeg on micro-movements.
-        string cacheKey = activeVisual.Kind == EditorClipKind.StillImage
-            ? $"IMG|{activeVisual.SourceFilePath}"
-            : $"VID|{activeVisual.SourceFilePath}|{Math.Round(sourceTs * 25.0) / 25.0:0.##}|{maxWidth}";
-
-        if (string.Equals(_lastPreviewCacheKey, cacheKey, StringComparison.Ordinal) && PreviewFrameImage is not null)
-        {
-            PreviewOverlayMessage = string.Empty;
-            return;
-        }
-
-        CancelPendingPreviewTask();
-        _previewDebounceCts = new CancellationTokenSource();
-        CancellationToken ct = _previewDebounceCts.Token;
-        _ = LoadPlayheadFrameAsync(activeVisual, sourceTs, maxWidth, cacheKey, ct);
+        _playbackEngine.RequestSingleFrameRender(
+            _engine.CurrentDocument,
+            _playheadSeconds,
+            highQuality: highQuality,
+            debounceMs: highQuality ? 15 : 0);
     }
 
-    private async Task LoadPlayheadFrameAsync(
-        EditorClip clip,
-        double sourceTimestampSeconds,
-        int maxWidthPixels,
-        string cacheKey,
-        CancellationToken cancellationToken)
+    private void OnEngineFramePresented(ImageSource? bitmap, string overlayMessage, EditorPlaybackTelemetry telemetry)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        PreviewFrameImage = bitmap;
+        PreviewOverlayMessage = overlayMessage;
+        _lastTelemetry = telemetry;
+        OnPropertyChanged(nameof(PreviewCanvasHint));
+    }
+
+    private void OnEnginePlayheadTicked(double timelineSeconds)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _isUpdatingPlayheadFromEngine = true;
         try
         {
-            await Task.Delay(55, cancellationToken);
-
-            byte[]? imageBytes;
-            if (clip.Kind == EditorClipKind.StillImage)
-            {
-                // Read into memory buffer so source still image files are never locked by WPF BitmapImage.
-                imageBytes = await File.ReadAllBytesAsync(clip.SourceFilePath!, cancellationToken);
-            }
-            else
-            {
-                imageBytes = await _previewService.ExtractVideoFrameJpegAsync(
-                    clip.SourceFilePath!,
-                    sourceTimestampSeconds,
-                    maxWidthPixels,
-                    cancellationToken);
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-
-            if (imageBytes is null || imageBytes.Length == 0)
-            {
-                PreviewFrameImage = null;
-                PreviewOverlayMessage = $"Could not decode frame for '{clip.DisplayName}' at {sourceTimestampSeconds:0.##}s.";
-                return;
-            }
-
-            BitmapImage? bitmap = await Task.Run(() => DecodeFrozenBitmap(imageBytes, maxWidthPixels), cancellationToken);
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-
-            _lastPreviewCacheKey = cacheKey;
-            PreviewFrameImage = bitmap;
-            PreviewOverlayMessage = bitmap is null ? $"Could not render preview frame for '{clip.DisplayName}'." : string.Empty;
+            SetPlayheadSeconds(timelineSeconds);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            // Superseded by newer scrub position.
-        }
-        catch (Exception ex)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                PreviewFrameImage = null;
-                PreviewOverlayMessage = $"Preview frame error: {ex.Message}";
-            }
+            _isUpdatingPlayheadFromEngine = false;
         }
     }
 
-    private static BitmapImage? DecodeFrozenBitmap(byte[] bytes, int decodePixelWidth)
+    private void OnEnginePlaybackStateChanged(bool isPlaying, double playbackRate)
     {
-        try
+        if (_disposed)
         {
-            using var ms = new MemoryStream(bytes, writable: false);
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = Math.Clamp(decodePixelWidth, 240, 1920);
-            bitmap.StreamSource = ms;
-            bitmap.EndInit();
-            bitmap.Freeze();
-            return bitmap;
+            return;
         }
-        catch (Exception)
-        {
-            return null;
-        }
+
+        _activeShuttleRate = playbackRate;
+        IsPlaying = isPlaying;
+        _lastTelemetry = _playbackEngine.BuildTelemetry();
+        OnPropertyChanged(nameof(PlayPauseButtonText));
+        OnPropertyChanged(nameof(PreviewCanvasHint));
     }
 
-    private void CancelPendingPreviewTask()
+    private void OnProxyStatusChanged(object? sender, ProxyStatusChangedEventArgs e)
     {
-        if (_previewDebounceCts is not null)
+        if (_disposed)
         {
-            try
+            return;
+        }
+
+        if (e.State == EditorProxyState.Ready)
+        {
+            _playbackEngine.InvalidateSource(e.SourceFilePath);
+        }
+
+        _uiDispatcher.BeginInvoke(() =>
+        {
+            if (_disposed)
             {
-                _previewDebounceCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // Already disposed.
+                return;
             }
 
-            _previewDebounceCts.Dispose();
-            _previewDebounceCts = null;
-        }
+            foreach (EditorMediaBinItemViewModel row in MediaBinItems)
+            {
+                if (string.Equals(row.FilePath, e.SourceFilePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    row.ProxyState = e.State;
+                }
+            }
+
+            StatusText = e.Message;
+            if (e.State == EditorProxyState.Ready && !IsPlaying)
+            {
+                RequestPreviewFrameRefresh(highQuality: true);
+            }
+        });
     }
 
     private EditorTrack? ResolveTargetTrackForKind(EditorClipKind clipKind, string? preferredTrackId)
@@ -1488,12 +1897,17 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     {
         _addMediaFilesCommand.RaiseCanExecuteChanged();
         _addSelectedBinItemToTimelineCommand.RaiseCanExecuteChanged();
+        _generateSelectedProxyCommand.RaiseCanExecuteChanged();
         _removeSelectedBinItemCommand.RaiseCanExecuteChanged();
         _splitAtPlayheadCommand.RaiseCanExecuteChanged();
         _duplicateSelectedClipCommand.RaiseCanExecuteChanged();
         _deleteSelectedClipCommand.RaiseCanExecuteChanged();
         _undoCommand.RaiseCanExecuteChanged();
         _redoCommand.RaiseCanExecuteChanged();
+        _togglePlayPauseCommand.RaiseCanExecuteChanged();
+        _stopPlaybackCommand.RaiseCanExecuteChanged();
+        _shuttleReverseCommand.RaiseCanExecuteChanged();
+        _shuttleForwardCommand.RaiseCanExecuteChanged();
         _applyInspectorChangesCommand.RaiseCanExecuteChanged();
         _resetAdjustmentsCommand.RaiseCanExecuteChanged();
         _saveProjectCommand.RaiseCanExecuteChanged();
@@ -1549,6 +1963,10 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
-        CancelPendingPreviewTask();
+        _playbackEngine.FramePresented -= OnEngineFramePresented;
+        _playbackEngine.PlayheadTicked -= OnEnginePlayheadTicked;
+        _playbackEngine.PlaybackStateChanged -= OnEnginePlaybackStateChanged;
+        _proxyService.ProxyStatusChanged -= OnProxyStatusChanged;
+        _playbackEngine.Dispose();
     }
 }

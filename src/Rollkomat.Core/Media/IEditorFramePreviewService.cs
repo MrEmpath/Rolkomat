@@ -12,7 +12,8 @@ public sealed record EditorProbedMediaInfo(
     bool HasAudioStream,
     int Width,
     int Height,
-    double Fps);
+    double Fps,
+    string VideoCodec = "");
 
 /// <summary>
 /// Strictly read-only media probing and playhead still-frame extraction service for Module 3 Stage 3A.

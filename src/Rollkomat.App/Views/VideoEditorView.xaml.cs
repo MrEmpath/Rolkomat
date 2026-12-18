@@ -9,7 +9,9 @@ namespace Rollkomat.App.Views;
 
 /// <summary>
 /// Code-behind for Module 3: Video Editor. Bridges timeline canvas events, Drag &amp; Drop from Windows Explorer
-/// and the Media Bin, and keyboard shortcuts (S, Delete, Ctrl+Z, Ctrl+Y, Left/Right) cleanly to <see cref="VideoEditorViewModel"/>.
+/// and the Media Bin, live Inspector slider gestures (single coalesced Undo step), and NLE keyboard shortcuts
+/// (<c>Space</c>, <c>J/K/L</c>, <c>Home</c>, <c>End</c>, <c>Left/Right</c>, <c>S</c>, <c>Delete</c>, <c>Ctrl+Z/Y</c>)
+/// cleanly to <see cref="VideoEditorViewModel"/>.
 /// </summary>
 public partial class VideoEditorView : UserControl
 {
@@ -62,6 +64,50 @@ public partial class VideoEditorView : UserControl
 
     private void OnTimelineTrackRemoveRequested(object? sender, string trackId) =>
         ViewModel?.HandleTrackRemove(trackId);
+
+    private void OnInspectorSliderDragStarted(object sender, DragStartedEventArgs e) =>
+        ViewModel?.BeginInspectorLiveGesture();
+
+    private void OnInspectorSliderDragCompleted(object sender, DragCompletedEventArgs e) =>
+        ViewModel?.CommitInspectorLiveGesture("Applied live Inspector adjustment.");
+
+    private void OnInspectorPanelMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindParent<Slider>(dep) is not null)
+        {
+            ViewModel?.BeginInspectorLiveGesture();
+        }
+    }
+
+    private void OnInspectorPanelMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindParent<Slider>(dep) is not null)
+        {
+            ViewModel?.CommitInspectorLiveGesture("Applied live Inspector adjustment.");
+        }
+    }
+
+    private void OnInspectorControlLostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        ViewModel?.CommitInspectorLiveGesture("Applied live Inspector change.");
+    }
+
+    private void OnNumericInspectorKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && ViewModel?.ApplyInspectorChangesCommand.CanExecute(null) == true)
+        {
+            ViewModel.ApplyInspectorChangesCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnNumericInspectorLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.ApplyInspectorChangesCommand.CanExecute(null) == true)
+        {
+            ViewModel.ApplyInspectorChangesCommand.Execute(null);
+        }
+    }
 
     private async void OnTimelineExternalFilesDropped(object? sender, TimelineExternalDropEventArgs e)
     {
@@ -179,8 +225,38 @@ public partial class VideoEditorView : UserControl
             return;
         }
 
+        // Prevent Space from accidentally toggling playback while a ComboBox dropdown is open.
+        if (e.Key == Key.Space && Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true })
+        {
+            return;
+        }
+
         switch (e.Key)
         {
+            case Key.Space when ViewModel.TogglePlayPauseCommand.CanExecute(null):
+                ViewModel.TogglePlayPauseCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.J when ViewModel.ShuttleReverseCommand.CanExecute(null):
+                ViewModel.ShuttleReverseCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.K:
+                ViewModel.ShuttlePauseCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.L when ViewModel.ShuttleForwardCommand.CanExecute(null):
+                ViewModel.ShuttleForwardCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.Home:
+                ViewModel.JumpToStartCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.End:
+                ViewModel.JumpToEndCommand.Execute(null);
+                e.Handled = true;
+                break;
             case Key.S when ViewModel.SplitAtPlayheadCommand.CanExecute(null):
                 ViewModel.SplitAtPlayheadCommand.Execute(null);
                 e.Handled = true;
@@ -198,5 +274,21 @@ public partial class VideoEditorView : UserControl
                 e.Handled = true;
                 break;
         }
+    }
+
+    private static T? FindParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        DependencyObject? current = child;
+        while (current is not null)
+        {
+            if (current is T match)
+            {
+                return match;
+            }
+
+            current = System.Windows.Media.VisualTreeHelper.GetParent(current);
+        }
+
+        return null;
     }
 }

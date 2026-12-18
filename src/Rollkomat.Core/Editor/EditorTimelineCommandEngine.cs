@@ -20,6 +20,7 @@ public sealed class EditorTimelineCommandEngine
 {
     private readonly LinkedList<EditorTimelineDocument> _undoStack = new();
     private readonly Stack<EditorTimelineDocument> _redoStack = new();
+    private EditorTimelineDocument? _liveEditBaseline;
     private int _undoHistoryLimit;
 
     public EditorTimelineCommandEngine(EditorTimelineDocument? initialDocument = null, int undoHistoryLimit = 80)
@@ -56,6 +57,7 @@ public sealed class EditorTimelineCommandEngine
     public void LoadDocument(EditorTimelineDocument document, bool clearHistory = true)
     {
         ArgumentNullException.ThrowIfNull(document);
+        _liveEditBaseline = null;
         if (clearHistory)
         {
             _undoStack.Clear();
@@ -759,10 +761,81 @@ public sealed class EditorTimelineCommandEngine
     }
 
     /// <summary>
+    /// Captures the pre-gesture timeline snapshot so live slider scrubbing updates preview immediately
+    /// while recording a single Undo step when <see cref="CommitLiveClipEdit"/> is called.
+    /// </summary>
+    public void BeginLiveClipEdit()
+    {
+        _liveEditBaseline ??= CurrentDocument;
+    }
+
+    /// <summary>
+    /// Applies validated live Inspector edits immediately without pushing an Undo step per tick.
+    /// Evaluates <paramref name="updater"/> against the pre-gesture baseline clip when available so
+    /// clamping during continuous Speed drags recovers original beat-aligned duration when dragged back.
+    /// Call <see cref="CommitLiveClipEdit"/> when the drag or edit gesture completes.
+    /// </summary>
+    public EditorCommandResult UpdateClipPropertiesLive(string clipId, Func<EditorClip, EditorClip> updater)
+    {
+        ArgumentNullException.ThrowIfNull(updater);
+        EditorClip? currentClip = FindClip(clipId);
+        if (currentClip is null)
+        {
+            return new EditorCommandResult(false, "Clip not found.");
+        }
+
+        EditorTrack? track = FindTrack(currentClip.TrackId);
+        if (track is { IsLocked: true })
+        {
+            return new EditorCommandResult(false, $"Track '{track.Name}' is locked.");
+        }
+
+        _liveEditBaseline ??= CurrentDocument;
+        EditorClip baseClip = _liveEditBaseline.Clips.FirstOrDefault(
+            c => string.Equals(c.Id, currentClip.Id, StringComparison.OrdinalIgnoreCase)) ?? currentClip;
+
+        EditorClip updated = ClampClipInvariants(updater(baseClip));
+        if (updated == currentClip)
+        {
+            return new EditorCommandResult(false, "No clip properties changed.", currentClip.Id);
+        }
+
+        var nextClips = CurrentDocument.Clips
+            .Select(c => string.Equals(c.Id, currentClip.Id, StringComparison.OrdinalIgnoreCase) ? updated : c)
+            .ToList();
+        CurrentDocument = CurrentDocument with { Clips = nextClips };
+        return new EditorCommandResult(true, $"Live preview updated for '{updated.DisplayName}'.", updated.Id);
+    }
+
+    /// <summary>
+    /// Commits any pending live Inspector edits as a single Undo snapshot if the document changed.
+    /// </summary>
+    public EditorCommandResult CommitLiveClipEdit(string? summaryMessage = null)
+    {
+        if (_liveEditBaseline is null)
+        {
+            return new EditorCommandResult(false, "No pending live edit.");
+        }
+
+        EditorTimelineDocument baseline = _liveEditBaseline;
+        _liveEditBaseline = null;
+
+        if (ReferenceEquals(baseline, CurrentDocument) || baseline == CurrentDocument)
+        {
+            return new EditorCommandResult(false, "No clip properties changed.");
+        }
+
+        PushSnapshot(baseline);
+        _redoStack.Clear();
+        return new EditorCommandResult(true, string.IsNullOrWhiteSpace(summaryMessage) ? "Applied live Inspector changes." : summaryMessage);
+    }
+
+    /// <summary>
     /// Reverts the timeline to the previous snapshot in Undo history.
     /// </summary>
     public EditorCommandResult Undo()
     {
+        CommitLiveClipEdit();
         if (_undoStack.Count == 0)
         {
             return new EditorCommandResult(false, "Nothing to undo.");
@@ -779,6 +852,7 @@ public sealed class EditorTimelineCommandEngine
     /// </summary>
     public EditorCommandResult Redo()
     {
+        CommitLiveClipEdit();
         if (_redoStack.Count == 0)
         {
             return new EditorCommandResult(false, "Nothing to redo.");
@@ -855,17 +929,28 @@ public sealed class EditorTimelineCommandEngine
     }
 
     /// <summary>
-    /// Resolves the top-most visible video/still clip covering <paramref name="timeSeconds"/>,
-    /// respecting track order (lower OrderIndex = higher visual layer), Mute, and Solo flags.
+    /// Resolves all visible video/still clips covering <paramref name="timeSeconds"/> ordered bottom-to-top
+    /// for multi-layer VEGAS Pro Z-Order compositing (higher OrderIndex painted first; top track V1 painted last on top),
+    /// respecting track Mute and Solo flags.
     /// </summary>
-    public EditorClip? GetVisibleVideoClipAtTime(double timeSeconds)
+    public IReadOnlyList<EditorClip> GetVisibleVisualClipsAtTime(double timeSeconds) =>
+        GetVisibleVisualClipsAtTime(CurrentDocument, timeSeconds);
+
+    /// <summary>
+    /// Stateless helper resolving all visible video/still clips on <paramref name="document"/> at <paramref name="timeSeconds"/>
+    /// ordered bottom-to-top for VEGAS Pro Z-Order compositing (top track V1 covers V2).
+    /// </summary>
+    public static IReadOnlyList<EditorClip> GetVisibleVisualClipsAtTime(EditorTimelineDocument document, double timeSeconds)
     {
-        var videoTracks = CurrentDocument.Tracks
+        ArgumentNullException.ThrowIfNull(document);
+        var videoTracks = document.Tracks
             .Where(t => t.Kind == EditorTrackKind.Video)
-            .OrderBy(t => t.OrderIndex)
+            .OrderByDescending(t => t.OrderIndex)
             .ToList();
 
         bool anySolo = videoTracks.Any(t => t.IsSolo);
+        var visible = new List<EditorClip>();
+
         foreach (EditorTrack track in videoTracks)
         {
             if (track.IsMuted || (anySolo && !track.IsSolo))
@@ -873,26 +958,45 @@ public sealed class EditorTimelineCommandEngine
                 continue;
             }
 
-            EditorClip? match = CurrentDocument.Clips.FirstOrDefault(c =>
-                string.Equals(c.TrackId, track.Id, StringComparison.OrdinalIgnoreCase) &&
-                timeSeconds >= c.TimelineStartSeconds - 0.001 &&
-                timeSeconds < c.TimelineEndSeconds - 0.001);
-
-            if (match is not null)
+            foreach (EditorClip clip in document.Clips)
             {
-                return match;
+                if (clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage &&
+                    string.Equals(clip.TrackId, track.Id, StringComparison.OrdinalIgnoreCase) &&
+                    timeSeconds >= clip.TimelineStartSeconds - 0.001 &&
+                    timeSeconds < clip.TimelineEndSeconds - 0.001)
+                {
+                    visible.Add(clip);
+                }
             }
         }
 
-        return null;
+        return visible;
+    }
+
+    /// <summary>
+    /// Resolves the top-most visible video/still clip covering <paramref name="timeSeconds"/>,
+    /// respecting track order (lower OrderIndex = higher visual layer), Mute, and Solo flags.
+    /// </summary>
+    public EditorClip? GetVisibleVideoClipAtTime(double timeSeconds)
+    {
+        IReadOnlyList<EditorClip> layers = GetVisibleVisualClipsAtTime(CurrentDocument, timeSeconds);
+        return layers.Count > 0 ? layers[^1] : null;
     }
 
     /// <summary>
     /// Resolves all visible Text clips covering <paramref name="timeSeconds"/> (ordered bottom-to-top for painting).
     /// </summary>
-    public IReadOnlyList<EditorClip> GetVisibleTextClipsAtTime(double timeSeconds)
+    public IReadOnlyList<EditorClip> GetVisibleTextClipsAtTime(double timeSeconds) =>
+        GetVisibleTextClipsAtTime(CurrentDocument, timeSeconds);
+
+    /// <summary>
+    /// Stateless helper resolving all visible Text clips on <paramref name="document"/> at <paramref name="timeSeconds"/>
+    /// ordered bottom-to-top for VEGAS Pro Z-Order compositing (T1 covers T2; all T* paint above V*).
+    /// </summary>
+    public static IReadOnlyList<EditorClip> GetVisibleTextClipsAtTime(EditorTimelineDocument document, double timeSeconds)
     {
-        var textTracks = CurrentDocument.Tracks
+        ArgumentNullException.ThrowIfNull(document);
+        var textTracks = document.Tracks
             .Where(t => t.Kind == EditorTrackKind.Text)
             .OrderByDescending(t => t.OrderIndex)
             .ToList();
@@ -907,9 +1011,10 @@ public sealed class EditorTimelineCommandEngine
                 continue;
             }
 
-            foreach (EditorClip clip in CurrentDocument.Clips)
+            foreach (EditorClip clip in document.Clips)
             {
-                if (string.Equals(clip.TrackId, track.Id, StringComparison.OrdinalIgnoreCase) &&
+                if (clip.Kind == EditorClipKind.Text &&
+                    string.Equals(clip.TrackId, track.Id, StringComparison.OrdinalIgnoreCase) &&
                     timeSeconds >= clip.TimelineStartSeconds - 0.001 &&
                     timeSeconds < clip.TimelineEndSeconds - 0.001)
                 {
@@ -919,6 +1024,61 @@ public sealed class EditorTimelineCommandEngine
         }
 
         return visible;
+    }
+
+    /// <summary>
+    /// Resolves all audible audio clips on <paramref name="document"/> overlapping the interval
+    /// [<paramref name="windowStartSeconds"/>, <paramref name="windowEndSeconds"/>), honoring track Mute/Solo and clip Mute/Volume.
+    /// </summary>
+    public static IReadOnlyList<EditorClip> GetAudibleAudioClipsInWindow(
+        EditorTimelineDocument document,
+        double windowStartSeconds,
+        double windowEndSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (!double.IsFinite(windowStartSeconds) || !double.IsFinite(windowEndSeconds) || windowEndSeconds <= windowStartSeconds)
+        {
+            return Array.Empty<EditorClip>();
+        }
+
+        var audioTracks = document.Tracks
+            .Where(t => t.Kind == EditorTrackKind.Audio)
+            .ToList();
+
+        bool anySolo = audioTracks.Any(t => t.IsSolo);
+        var activeTrackIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (EditorTrack track in audioTracks)
+        {
+            if (!track.IsMuted && (!anySolo || track.IsSolo))
+            {
+                activeTrackIds.Add(track.Id);
+            }
+        }
+
+        if (activeTrackIds.Count == 0)
+        {
+            return Array.Empty<EditorClip>();
+        }
+
+        var active = new List<EditorClip>();
+        foreach (EditorClip clip in document.Clips)
+        {
+            if (clip.Kind != EditorClipKind.Audio ||
+                clip.IsMuted ||
+                clip.Volume <= 0.0001 ||
+                string.IsNullOrWhiteSpace(clip.SourceFilePath) ||
+                !activeTrackIds.Contains(clip.TrackId))
+            {
+                continue;
+            }
+
+            if (clip.TimelineEndSeconds > windowStartSeconds && clip.TimelineStartSeconds < windowEndSeconds)
+            {
+                active.Add(clip);
+            }
+        }
+
+        return active;
     }
 
     private EditorTrack? FindTrack(string? trackId)
@@ -973,14 +1133,25 @@ public sealed class EditorTimelineCommandEngine
 
     private void Commit(EditorTimelineDocument nextDocument)
     {
-        PushUndoSnapshot();
+        if (_liveEditBaseline is not null)
+        {
+            PushSnapshot(_liveEditBaseline);
+            _liveEditBaseline = null;
+        }
+        else
+        {
+            PushUndoSnapshot();
+        }
+
         _redoStack.Clear();
         CurrentDocument = nextDocument;
     }
 
-    private void PushUndoSnapshot()
+    private void PushUndoSnapshot() => PushSnapshot(CurrentDocument);
+
+    private void PushSnapshot(EditorTimelineDocument snapshot)
     {
-        _undoStack.AddLast(CurrentDocument);
+        _undoStack.AddLast(snapshot);
         while (_undoStack.Count > _undoHistoryLimit)
         {
             _undoStack.RemoveFirst();
@@ -1068,6 +1239,23 @@ public sealed class EditorTimelineCommandEngine
             };
         }
 
+        EditorClipAdjustments? sanitizedAdj = clip.Adjustments;
+        if (sanitizedAdj is not null)
+        {
+            sanitizedAdj = new EditorClipAdjustments(
+                Brightness: double.IsFinite(sanitizedAdj.Brightness) ? Math.Clamp(Math.Round(sanitizedAdj.Brightness, 3), -1.0, 1.0) : 0.0,
+                Contrast: double.IsFinite(sanitizedAdj.Contrast) ? Math.Clamp(Math.Round(sanitizedAdj.Contrast, 3), 0.0, 3.0) : 1.0,
+                Saturation: double.IsFinite(sanitizedAdj.Saturation) ? Math.Clamp(Math.Round(sanitizedAdj.Saturation, 3), 0.0, 3.0) : 1.0,
+                Exposure: double.IsFinite(sanitizedAdj.Exposure) ? Math.Clamp(Math.Round(sanitizedAdj.Exposure, 3), -2.0, 2.0) : 0.0,
+                Temperature: double.IsFinite(sanitizedAdj.Temperature) ? Math.Clamp(Math.Round(sanitizedAdj.Temperature, 3), -1.0, 1.0) : 0.0,
+                Tint: double.IsFinite(sanitizedAdj.Tint) ? Math.Clamp(Math.Round(sanitizedAdj.Tint, 3), -1.0, 1.0) : 0.0,
+                Scale: double.IsFinite(sanitizedAdj.Scale) ? Math.Clamp(Math.Round(sanitizedAdj.Scale, 3), 0.1, 5.0) : 1.0,
+                PositionX: double.IsFinite(sanitizedAdj.PositionX) ? Math.Clamp(Math.Round(sanitizedAdj.PositionX, 3), -2.0, 2.0) : 0.0,
+                PositionY: double.IsFinite(sanitizedAdj.PositionY) ? Math.Clamp(Math.Round(sanitizedAdj.PositionY, 3), -2.0, 2.0) : 0.0,
+                RotationDegrees: double.IsFinite(sanitizedAdj.RotationDegrees) ? Math.Clamp(Math.Round(sanitizedAdj.RotationDegrees, 2), -360.0, 360.0) : 0.0,
+                Opacity: double.IsFinite(sanitizedAdj.Opacity) ? Math.Clamp(Math.Round(sanitizedAdj.Opacity, 3), 0.0, 1.0) : 1.0);
+        }
+
         return clip with
         {
             DisplayName = safeName,
@@ -1079,6 +1267,7 @@ public sealed class EditorTimelineCommandEngine
             Volume = volume,
             FadeInSeconds = fadeIn,
             FadeOutSeconds = fadeOut,
+            Adjustments = sanitizedAdj,
             TextOverlay = sanitizedText
         };
     }

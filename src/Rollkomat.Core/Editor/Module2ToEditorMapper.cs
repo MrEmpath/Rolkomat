@@ -12,7 +12,8 @@ public sealed record EditorSourceMediaMetadata(
     bool HasAudioStream,
     int Width = 0,
     int Height = 0,
-    double Fps = 0.0);
+    double Fps = 0.0,
+    string VideoCodec = "");
 
 /// <summary>
 /// Performs strictly one-way conversion from a Module 2 <see cref="ReelProjectDocument"/>
@@ -75,7 +76,8 @@ public static class Module2ToEditorMapper
                 HasAudioStream: probed?.HasAudioStream ?? fallbackHasAudio,
                 Width: probed?.Width ?? 0,
                 Height: probed?.Height ?? 0,
-                Fps: probed?.Fps ?? 0.0));
+                Fps: probed?.Fps ?? 0.0,
+                VideoCodec: probed?.VideoCodec ?? string.Empty));
         }
 
         foreach (WorkspaceAsset asset in module2Project.WorkspaceAssets)
