@@ -1,0 +1,721 @@
+<UserControl x:Class="Rollkomat.App.Views.VideoEditorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:Rollkomat.App.Controls"
+             PreviewKeyDown="OnEditorPreviewKeyDown"
+             Focusable="True">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </UserControl.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ================================================================= -->
+        <!-- TOP EDITOR PROJECT & ACTION TOOLBAR                               -->
+        <!-- ================================================================= -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource SurfaceAltBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="10,8"
+                Margin="0,0,0,8">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Project metadata quick fields -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Project:" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Margin="0,0,6,0" />
+                    <TextBox Text="{Binding ProjectName, UpdateSourceTrigger=LostFocus}"
+                             Width="165"
+                             Padding="6,4"
+                             Margin="0,0,10,0" />
+
+                    <ComboBox ItemsSource="{Binding AvailableResolutions}"
+                              SelectedItem="{Binding SelectedResolution}"
+                              Width="112"
+                              Padding="5,4"
+                              Margin="0,0,6,0"
+                              ToolTip="Project target resolution" />
+
+                    <ComboBox ItemsSource="{Binding AvailableOrientations}"
+                              SelectedItem="{Binding SelectedOrientation}"
+                              Width="128"
+                              Padding="5,4"
+                              Margin="0,0,6,0"
+                              ToolTip="Canvas orientation (9:16 Portrait or 16:9 Landscape)" />
+
+                    <ComboBox ItemsSource="{Binding AvailableFrameRates}"
+                              SelectedItem="{Binding SelectedFrameRateOption}"
+                              DisplayMemberPath="DisplayName"
+                              Width="116"
+                              Padding="5,4"
+                              Margin="0,0,6,0"
+                              ToolTip="Project frame rate (FPS)" />
+
+                    <ComboBox ItemsSource="{Binding AvailableScalingModes}"
+                              SelectedItem="{Binding SelectedScalingMode}"
+                              Width="122"
+                              Padding="5,4"
+                              ToolTip="Default frame scaling mode" />
+                </StackPanel>
+
+                <!-- Right: Undo/Redo & Unified .rkmproj v2.0 Save/Load -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="↶ Undo"
+                            Command="{Binding UndoCommand}"
+                            ToolTip="Undo last timeline edit (Ctrl+Z)"
+                            Padding="10,5"
+                            Margin="0,0,6,0" />
+                    <Button Content="↷ Redo"
+                            Command="{Binding RedoCommand}"
+                            ToolTip="Redo undone edit (Ctrl+Y)"
+                            Padding="10,5"
+                            Margin="0,0,12,0" />
+                    <Button Content="New Empty"
+                            Command="{Binding NewTimelineCommand}"
+                            Padding="10,5"
+                            Margin="0,0,6,0"
+                            ToolTip="Start a fresh empty Module 3 timeline (Module 2 and source files untouched)" />
+                    <Button Content="Save Project (.rkmproj)"
+                            Command="{Binding SaveProjectCommand}"
+                            Style="{StaticResource TealButtonStyle}"
+                            Padding="12,5"
+                            Margin="0,0,6,0"
+                            ToolTip="Save unified .rkmproj v2.0 containing both Module 2 and Module 3 state" />
+                    <Button Content="Load Project"
+                            Command="{Binding LoadProjectCommand}"
+                            Padding="12,5"
+                            ToolTip="Load .rkmproj v2.0 (or legacy v1.0) project file" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ================================================================= -->
+        <!-- MAIN NLE WIDESCREEN SPLIT: TOP (BIN | MONITOR | INSPECTOR) / BTM  -->
+        <!-- ================================================================= -->
+        <Grid Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="1.12*" MinHeight="250" />
+                <RowDefinition Height="6" />
+                <RowDefinition Height="1*" MinHeight="230" />
+            </Grid.RowDefinitions>
+
+            <!-- TOP 3-COLUMN WIDESCREEN NLE DECK -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="310" MinWidth="220" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="*" MinWidth="360" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="340" MinWidth="260" />
+                </Grid.ColumnDefinitions>
+
+                <!-- COLUMN 0: EDITOR MEDIA BIN -->
+                <Border Grid.Column="0"
+                        AllowDrop="True"
+                        PreviewDragOver="OnMediaBinDragOver"
+                        Drop="OnMediaBinDrop"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock Text="Editor Media Bin (Read-Only)"
+                                       FontWeight="SemiBold"
+                                       FontSize="13"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <WrapPanel Grid.Row="1" Margin="0,0,0,6">
+                            <Button Content="+ Media"
+                                    Command="{Binding AddMediaFilesCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Padding="9,4"
+                                    Margin="0,0,5,4"
+                                    ToolTip="Import read-only video, still image, or audio (.mp3/.wav) files" />
+                            <Button Content="+ Text"
+                                    Command="{Binding AddTextClipCommand}"
+                                    Style="{StaticResource TealButtonStyle}"
+                                    Padding="9,4"
+                                    Margin="0,0,5,4"
+                                    ToolTip="Insert a Text / Title clip at the playhead" />
+                            <Button Content="→ Timeline"
+                                    Command="{Binding AddSelectedBinItemToTimelineCommand}"
+                                    Padding="9,4"
+                                    Margin="0,0,5,4"
+                                    ToolTip="Place selected Media Bin item on a compatible track at the playhead" />
+                            <Button Content="Remove"
+                                    Command="{Binding RemoveSelectedBinItemCommand}"
+                                    Padding="8,4"
+                                    Margin="0,0,0,4"
+                                    ToolTip="Remove from Media Bin only (original file on disk untouched)" />
+                        </WrapPanel>
+
+                        <ListBox x:Name="MediaBinListBox"
+                                 Grid.Row="2"
+                                 ItemsSource="{Binding MediaBinItems}"
+                                 SelectedItem="{Binding SelectedMediaBinItem, Mode=TwoWay}"
+                                 PreviewMouseLeftButtonDown="OnMediaBinMouseDown"
+                                 PreviewMouseMove="OnMediaBinMouseMove"
+                                 MouseDoubleClick="OnMediaBinDoubleClick"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="2,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="38" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0"
+                                                Background="{DynamicResource SurfaceAltBrush}"
+                                                BorderBrush="{DynamicResource BorderStrongBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Padding="4,2"
+                                                Margin="0,0,6,0"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding KindBadge}"
+                                                       FontFamily="Consolas"
+                                                       FontSize="10.5"
+                                                       FontWeight="Bold"
+                                                       HorizontalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       FontWeight="SemiBold"
+                                                       FontSize="12"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding FilePath}" />
+                                            <TextBlock Text="{Binding MetaSummary}"
+                                                       FontSize="10.5"
+                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <TextBlock Grid.Row="3"
+                                   Text="Tip: Drag files from Windows Explorer or drag items from this bin straight onto any timeline track."
+                                   FontSize="10.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,5,0,0" />
+                    </Grid>
+                </Border>
+
+                <GridSplitter Grid.Column="1"
+                              HorizontalAlignment="Stretch"
+                              VerticalAlignment="Stretch"
+                              ShowsPreview="True" />
+
+                <!-- COLUMN 2: LIVE PREVIEW MONITOR -->
+                <Border Grid.Column="2"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock Text="Preview Monitor"
+                                       FontWeight="SemiBold"
+                                       FontSize="13"
+                                       VerticalAlignment="Center" />
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Quality:"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,6,0" />
+                                <ComboBox ItemsSource="{Binding AvailablePreviewQualities}"
+                                          SelectedItem="{Binding SelectedQuickPreviewQuality, Mode=TwoWay}"
+                                          DisplayMemberPath="DisplayName"
+                                          Width="112"
+                                          Padding="5,3"
+                                          FontSize="11.5" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Aspect-locked Video Canvas with Live Text Overlays -->
+                        <Border Grid.Row="1"
+                                Background="#090A0D"
+                                BorderBrush="{DynamicResource BorderStrongBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="6">
+                            <Viewbox Stretch="Uniform">
+                                <Grid Width="{Binding PreviewAspectWidth}"
+                                      Height="{Binding PreviewAspectHeight}"
+                                      Background="#000000"
+                                      ClipToBounds="True">
+                                    <Image Source="{Binding PreviewFrameImage}"
+                                           Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality" />
+
+                                    <!-- Visible Text Clips overlaid at playhead -->
+                                    <ItemsControl ItemsSource="{Binding VisibleTextOverlays}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <Grid />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{Binding Background}"
+                                                        CornerRadius="6"
+                                                        Padding="12,6"
+                                                        Margin="18"
+                                                        HorizontalAlignment="{Binding HorizontalAlignment}"
+                                                        VerticalAlignment="{Binding VerticalAlignment}">
+                                                    <TextBlock Text="{Binding Text}"
+                                                               FontFamily="{Binding FontFamily}"
+                                                               FontSize="{Binding PreviewFontSize}"
+                                                               FontWeight="{Binding FontWeight}"
+                                                               Foreground="{Binding Foreground}"
+                                                               TextWrapping="Wrap"
+                                                               TextAlignment="Center" />
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <!-- Empty / Offline Status Overlay -->
+                                    <TextBlock Text="{Binding PreviewOverlayMessage}"
+                                               Foreground="#B4BCC8"
+                                               FontSize="15"
+                                               TextWrapping="Wrap"
+                                               TextAlignment="Center"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Margin="24" />
+                                </Grid>
+                            </Viewbox>
+                        </Border>
+
+                        <!-- Transport & Timecode Bar -->
+                        <Grid Grid.Row="2" Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="⏮ 0:00"
+                                        Command="{Binding JumpToStartCommand}"
+                                        Padding="9,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="Jump playhead to 00:00:00" />
+                                <Button Content="◀ -1f"
+                                        Command="{Binding StepBackFrameCommand}"
+                                        Padding="9,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="Step back 1 frame (Left Arrow)" />
+                                <Border Background="{DynamicResource InputBgBrush}"
+                                        BorderBrush="{DynamicResource BorderStrongBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Padding="10,4"
+                                        Margin="0,0,5,0">
+                                    <TextBlock Text="{Binding PlayheadTimecodeText}"
+                                               FontFamily="Consolas"
+                                               FontWeight="Bold"
+                                               FontSize="13"
+                                               Foreground="{DynamicResource WarningBrush}" />
+                                </Border>
+                                <Button Content="+1f ▶"
+                                        Command="{Binding StepForwardFrameCommand}"
+                                        Padding="9,4"
+                                        ToolTip="Step forward 1 frame (Right Arrow)" />
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding PreviewCanvasHint}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="420" />
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <GridSplitter Grid.Column="3"
+                              HorizontalAlignment="Stretch"
+                              VerticalAlignment="Stretch"
+                              ShowsPreview="True" />
+
+                <!-- COLUMN 4: CLIP & TRACK INSPECTOR -->
+                <Border Grid.Column="4"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock Text="Clip Inspector" FontWeight="SemiBold" FontSize="13" />
+                            <TextBlock Text="{Binding InspectorClipKindLabel}"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel IsEnabled="{Binding HasSelectedClip}">
+                                <!-- Offline warning banner -->
+                                <Border Visibility="{Binding InspectorIsOffline, Converter={StaticResource BoolToVis}}"
+                                        Background="{DynamicResource DangerTintBrush}"
+                                        BorderBrush="{DynamicResource DangerBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,5"
+                                        Margin="0,0,0,8">
+                                    <TextBlock Text="OFFLINE: Source file is missing on disk. Clip metadata stays preserved safely."
+                                               Foreground="{DynamicResource DangerBrush}"
+                                               FontSize="11"
+                                               TextWrapping="Wrap" />
+                                </Border>
+
+                                <!-- Timing & Basic Properties -->
+                                <TextBlock Text="Display Name" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                                <TextBox Text="{Binding InspectorClipName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" Margin="0,0,0,6" />
+
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Start (s)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                                        <TextBox Text="{Binding InspectorStartText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Duration (s)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                                        <TextBox Text="{Binding InspectorDurationText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="{Binding InspectorSourceRangeText}"
+                                           FontFamily="Consolas"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,6" />
+
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="46" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Speed:" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                    <Slider Grid.Column="1" Minimum="0.25" Maximum="4.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding InspectorSpeed, Mode=TwoWay}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding InspectorSpeed, StringFormat='{}{0:0.##}x'}" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+
+                                <!-- Audio Properties (when applicable) -->
+                                <StackPanel Visibility="{Binding HasSelectedAudioCapableClip, Converter={StaticResource BoolToVis}}" Margin="0,2,0,8">
+                                    <Grid Margin="0,0,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="46" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Volume:" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <Slider Grid.Column="1" Minimum="0" Maximum="2.0" TickFrequency="0.05" Value="{Binding InspectorVolume, Mode=TwoWay}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding InspectorVolume, StringFormat='{}{0:P0}'}" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <CheckBox Content="Mute clip audio" IsChecked="{Binding InspectorIsMuted}" Margin="0,2,0,6" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Fade In (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                            <TextBox Text="{Binding InspectorFadeInText, UpdateSourceTrigger=PropertyChanged}" Padding="6,3" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Fade Out (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                            <TextBox Text="{Binding InspectorFadeOutText, UpdateSourceTrigger=PropertyChanged}" Padding="6,3" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+
+                                <!-- Text Overlay Inspector (Text clips) -->
+                                <Expander Header="Text / Title Overlay"
+                                          IsExpanded="True"
+                                          Visibility="{Binding HasSelectedTextClip, Converter={StaticResource BoolToVis}}"
+                                          Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="Caption Text" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                                        <TextBox Text="{Binding InspectorTextContent, UpdateSourceTrigger=PropertyChanged}"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 Height="52"
+                                                 Padding="6,4"
+                                                 Margin="0,0,0,6" />
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.4*" />
+                                                <ColumnDefinition Width="6" />
+                                                <ColumnDefinition Width="0.8*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Font" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <TextBox Text="{Binding InspectorTextFontFamily, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Size" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <TextBox Text="{Binding InspectorTextFontSizeText, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="6" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Text Color (#Hex)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <TextBox Text="{Binding InspectorTextColorHex, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" FontFamily="Consolas" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="BG Color (#Hex)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <TextBox Text="{Binding InspectorTextBgColorHex, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" FontFamily="Consolas" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <CheckBox Content="Bold text" IsChecked="{Binding InspectorTextBold}" Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding InspectorTextPosX, StringFormat='Horizontal Position: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTextPosX, Mode=TwoWay}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{Binding InspectorTextPosY, StringFormat='Vertical Position: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTextPosY, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Expander>
+
+                                <!-- Video/Still Color & Transform Adjustments (Persisted in 3A, live SkiaSharp shaders in 3B) -->
+                                <Expander Header="Color &amp; Geometry Adjustments (Stage 3B Live)"
+                                          IsExpanded="False"
+                                          Visibility="{Binding HasSelectedVideoOrStillClip, Converter={StaticResource BoolToVis}}"
+                                          Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding InspectorBrightness, StringFormat='Brightness: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorBrightness, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorContrast, StringFormat='Contrast: {0:0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0" Maximum="3" TickFrequency="0.05" Value="{Binding InspectorContrast, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorSaturation, StringFormat='Saturation: {0:0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0" Maximum="3" TickFrequency="0.05" Value="{Binding InspectorSaturation, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorExposure, StringFormat='Exposure: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-2" Maximum="2" TickFrequency="0.05" Value="{Binding InspectorExposure, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorTemperature, StringFormat='Temperature: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorTemperature, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorScale, StringFormat='Scale: {0:0.00}x'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0.1" Maximum="3.0" TickFrequency="0.05" Value="{Binding InspectorScale, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorRotation, StringFormat='Rotation: {0:0.#}°'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-180" Maximum="180" TickFrequency="1" Value="{Binding InspectorRotation, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorOpacity, StringFormat='Opacity: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorOpacity, Mode=TwoWay}" Margin="0,0,0,6" />
+                                        <Button Content="Reset Adjustments" Command="{Binding ResetAdjustmentsCommand}" Padding="8,4" HorizontalAlignment="Left" />
+                                    </StackPanel>
+                                </Expander>
+
+                                <!-- Transitions (Persisted in 3A, rendered live in 3C) -->
+                                <Expander Header="Transitions In / Out (Stage 3C Live)"
+                                          IsExpanded="False"
+                                          Visibility="{Binding HasSelectedVideoOrStillClip, Converter={StaticResource BoolToVis}}"
+                                          Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="Transition In" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}" SelectedItem="{Binding InspectorTransitionInKind}" Padding="5,3" Margin="0,0,0,6" />
+                                        <TextBlock Text="Transition Out" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}" SelectedItem="{Binding InspectorTransitionOutKind}" Padding="5,3" Margin="0,0,0,6" />
+                                        <TextBlock Text="Transition Duration (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <TextBox Text="{Binding InspectorTransitionDurationText, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" />
+                                    </StackPanel>
+                                </Expander>
+
+                                <TextBlock Text="{Binding InspectorSourcePath}"
+                                           FontSize="10"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <Button Grid.Row="2"
+                                Content="Apply Inspector Changes"
+                                Command="{Binding ApplyInspectorChangesCommand}"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                Padding="10,6"
+                                Margin="0,8,0,0" />
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <GridSplitter Grid.Row="1"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          ShowsPreview="True" />
+
+            <!-- BOTTOM FULL-WIDTH MULTI-TRACK TIMELINE DECK -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource SurfaceAltBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Timeline Action & Zoom Strip -->
+                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="+ Video Track" Command="{Binding AddVideoTrackCommand}" Padding="8,4" Margin="0,0,5,0" />
+                            <Button Content="+ Audio Track" Command="{Binding AddAudioTrackCommand}" Padding="8,4" Margin="0,0,5,0" />
+                            <Button Content="+ Text Track" Command="{Binding AddTextTrackCommand}" Padding="8,4" Margin="0,0,10,0" />
+
+                            <Button Content="✂ Split (S)"
+                                    Command="{Binding SplitAtPlayheadCommand}"
+                                    Style="{StaticResource TealButtonStyle}"
+                                    Padding="10,4"
+                                    Margin="0,0,5,0"
+                                    ToolTip="Split selected/active clip at the playhead (Shortcut: S)" />
+                            <Button Content="Duplicate"
+                                    Command="{Binding DuplicateSelectedClipCommand}"
+                                    Padding="9,4"
+                                    Margin="0,0,5,0" />
+                            <Button Content="Delete"
+                                    Command="{Binding DeleteSelectedClipCommand}"
+                                    Style="{StaticResource DangerButtonStyle}"
+                                    Padding="9,4"
+                                    Margin="0,0,12,0"
+                                    ToolTip="Remove selected clip from timeline (Shortcut: Delete; source file untouched)" />
+
+                            <CheckBox Content="Snap to Beats / Edges"
+                                      IsChecked="{Binding SnapToBeats}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,10,0" />
+                            <CheckBox Content="Ripple Edit"
+                                      IsChecked="{Binding RippleEdit}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,10,0"
+                                      ToolTip="When enabled, deleting or right-trimming shifts downstream clips on the same track." />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding BeatGridSummaryText}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,14,0" />
+                            <TextBlock Text="Zoom:" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <Slider Minimum="8"
+                                    Maximum="400"
+                                    Width="120"
+                                    Value="{Binding ZoomPixelsPerSecond, Mode=TwoWay}"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,12,0"
+                                    ToolTip="Timeline zoom (or hold Ctrl + Mouse Wheel)" />
+                            <TextBlock Text="Pan (s):" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <Slider Minimum="0"
+                                    Maximum="{Binding TimelineHorizontalScrollMaxSeconds}"
+                                    Width="95"
+                                    Value="{Binding HorizontalOffsetSeconds, Mode=TwoWay}"
+                                    VerticalAlignment="Center"
+                                    ToolTip="Horizontal timeline scroll (or use Mouse Wheel)" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Scrollable Multi-Track Canvas -->
+                    <ScrollViewer Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <controls:MultiTrackTimelineControl x:Name="TimelineCanvas"
+                                                            TimelineDocument="{Binding TimelineDocument}"
+                                                            SelectedClipId="{Binding SelectedClipId, Mode=TwoWay}"
+                                                            PlayheadSeconds="{Binding PlayheadSeconds, Mode=TwoWay}"
+                                                            ZoomPixelsPerSecond="{Binding ZoomPixelsPerSecond}"
+                                                            HorizontalOffsetSeconds="{Binding HorizontalOffsetSeconds}"
+                                                            OfflineClipIds="{Binding OfflineClipIds}"
+                                                            PlayheadScrubbed="OnTimelinePlayheadScrubbed"
+                                                            ClipSelected="OnTimelineClipSelected"
+                                                            ClipMoved="OnTimelineClipMoved"
+                                                            ClipTrimmed="OnTimelineClipTrimmed"
+                                                            ZoomChanged="OnTimelineZoomChanged"
+                                                            HorizontalOffsetChanged="OnTimelineHorizontalOffsetChanged"
+                                                            TrackMuteToggled="OnTimelineTrackMuteToggled"
+                                                            TrackSoloToggled="OnTimelineTrackSoloToggled"
+                                                            TrackLockToggled="OnTimelineTrackLockToggled"
+                                                            TrackRemoveRequested="OnTimelineTrackRemoveRequested"
+                                                            ExternalFilesDropped="OnTimelineExternalFilesDropped" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- ================================================================= -->
+        <!-- BOTTOM STATUS BAR                                                 -->
+        <!-- ================================================================= -->
+        <Grid Grid.Row="2" Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="{Binding StatusText}"
+                       FontSize="12"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding TotalDurationText}"
+                       FontFamily="Consolas"
+                       FontSize="11.5"
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       Margin="12,0,0,0" />
+        </Grid>
+    </Grid>
+</UserControl>

@@ -3,43 +3,46 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
         xmlns:controls="clr-namespace:Rollkomat.App.Controls"
-        Title="Rollkomat - Local AI Video Scanner &amp; VEGAS Pro 19 Reel Builder"
-        Width="1160"
-        Height="840"
-        MinWidth="940"
+        xmlns:views="clr-namespace:Rollkomat.App.Views"
+        Title="Rollkomat - Local AI Video Scanner, Reel Builder &amp; Standalone Video Editor"
+        Width="1600"
+        Height="900"
+        MinWidth="1024"
         MinHeight="680"
         WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="OnMainWindowPreviewKeyDown"
         Background="{DynamicResource AppBgBrush}">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
     </Window.Resources>
-    <Grid Margin="16">
+    <Grid Margin="12,10,12,10">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Grid Grid.Row="0" Margin="0,0,0,12">
+        <Grid Grid.Row="0" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                 <Image Source="pack://application:,,,/Assets/Rollkomat.png"
-                       Width="38"
-                       Height="38"
-                       Margin="0,0,12,0"
+                       Width="36"
+                       Height="36"
+                       Margin="0,0,10,0"
                        VerticalAlignment="Center"
                        RenderOptions.BitmapScalingMode="HighQuality"
                        ToolTip="Rollkomat" />
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="Rollkomat"
-                               FontSize="22"
+                               FontSize="20"
                                FontWeight="Bold"
                                Foreground="{DynamicResource TextPrimaryBrush}" />
-                    <TextBlock Text="100% local, non-destructive AI video scanner (Module 1) &amp; beat-aware VEGAS Pro 19 reel builder (Module 2)"
-                               Margin="0,2,0,0"
+                    <TextBlock Text="100% local, non-destructive AI Video Scanner (M1), Beat-Aware Reel Builder (M2) &amp; Standalone Video Editor (M3)"
+                               Margin="0,1,0,0"
+                               FontSize="12"
                                Foreground="{DynamicResource TextMutedBrush}" />
                 </StackPanel>
             </StackPanel>
@@ -49,171 +52,198 @@
                         BorderBrush="{DynamicResource AccentBorderBrush}"
                         BorderThickness="1"
                         CornerRadius="6"
-                        Padding="10,6"
-                        MaxWidth="520">
+                        Padding="10,5"
+                        MaxWidth="560">
                     <TextBlock Text="{Binding ActiveAiSummary}"
                                Foreground="{DynamicResource TextPrimaryBrush}"
                                FontSize="12"
                                FontWeight="Medium"
                                TextTrimming="CharacterEllipsis" />
                 </Border>
+                <Button x:Name="FullscreenToggleButton"
+                        Content="⛶ Fullscreen (F11)"
+                        ToolTip="Toggle 16:9 horizontal fullscreen mode (F11 / Esc to exit)"
+                        Click="OnToggleFullscreenClick"
+                        VerticalAlignment="Center"
+                        Padding="11,5"
+                        Margin="8,0,0,0"
+                        Cursor="Hand" />
                 <Button Content="? User Guide"
                         ToolTip="Open offline User Guide (Polski / English)"
                         Click="OnOpenUserGuideClick"
                         VerticalAlignment="Center"
-                        Padding="12,6"
-                        Margin="8,0,0,0"
+                        Padding="11,5"
+                        Margin="6,0,0,0"
                         FontWeight="SemiBold"
                         Cursor="Hand" />
             </StackPanel>
         </Grid>
 
         <!-- Main Workspace Tabs -->
-        <TabControl Grid.Row="1">
+        <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
             <!-- ============================================================= -->
-            <!-- TAB 1: MODULE 1 VIDEO SCANNER                                 -->
+            <!-- TAB 1: MODULE 1 VIDEO SCANNER (16:9 WIDESCREEN 2-COLUMN)      -->
             <!-- ============================================================= -->
             <TabItem Header="Module 1: Video Scanner" Padding="14,7">
                 <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.05*" MinWidth="440" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="1.15*" MinWidth="400" />
+                    </Grid.ColumnDefinitions>
 
-                    <!-- Source Folder & Subfolders -->
-                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
-                        <TextBlock Text="Source Video Clips Folder (Read-Only, supports H.264 &amp; H.265/HEVC)"
+                    <!-- Left Column: Folder, Prompt, Sampling & Progress -->
+                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
+                            <!-- Source Folder & Subfolders -->
+                            <StackPanel Margin="0,0,0,12">
+                                <TextBlock Text="Source Video Clips Folder (Read-Only, supports H.264 &amp; H.265/HEVC)"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,4" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding ScanFolderPath, UpdateSourceTrigger=PropertyChanged}"
+                                             IsEnabled="{Binding IsNotScanning}"
+                                             Padding="8,6" />
+                                    <Button Grid.Column="1"
+                                            Content="Browse..."
+                                            Command="{Binding BrowseScanFolderCommand}"
+                                            Padding="14,6"
+                                            Margin="8,0,0,0" />
+                                </Grid>
+                                <CheckBox Content="Include subfolders when scanning"
+                                          IsChecked="{Binding IncludeSubfolders}"
+                                          IsEnabled="{Binding IsNotScanning}"
+                                          Margin="0,6,0,0" />
+                            </StackPanel>
+
+                            <!-- Scanning Prompt -->
+                            <StackPanel Margin="0,0,0,12">
+                                <TextBlock Text="Scanning Prompt (sidecar JSON outputs are standardized in English; Master Prompts editable in Settings)"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,4" />
+                                <TextBox Text="{Binding ScanPrompt, UpdateSourceTrigger=PropertyChanged}"
+                                         IsEnabled="{Binding IsNotScanning}"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         Height="88"
+                                         VerticalScrollBarVisibility="Auto"
+                                         Padding="8,6" />
+                            </StackPanel>
+
+                            <!-- Sampling Controls -->
+                            <Grid Margin="0,0,0,14" IsEnabled="{Binding IsNotScanning}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Sampling Preset" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                    <ComboBox ItemsSource="{Binding AvailableSamplingPresets}"
+                                              SelectedItem="{Binding SelectedSamplingPreset}"
+                                              Padding="6,5" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Interval (s, 0.25-600)" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SamplingIntervalText, UpdateSourceTrigger=PropertyChanged}"
+                                             Padding="8,5" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="4">
+                                    <TextBlock Text="Max Frames / Clip" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding MaxFramesPerClipText, UpdateSourceTrigger=PropertyChanged}"
+                                             Padding="8,5" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Actions & Progress -->
+                            <StackPanel Margin="0,0,0,12">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                    <Button Content="Start Scan"
+                                            Command="{Binding StartScanCommand}"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Padding="18,8"
+                                            Margin="0,0,10,0" />
+
+                                    <Button Content="Cancel Scan"
+                                            Command="{Binding CancelScanCommand}"
+                                            Style="{StaticResource DangerButtonStyle}"
+                                            Padding="16,8" />
+                                </StackPanel>
+
+                                <ProgressBar Value="{Binding ScanProgressPercent, Mode=OneWay}"
+                                             Minimum="0"
+                                             Maximum="100"
+                                             Height="10"
+                                             Margin="0,0,0,8" />
+
+                                <Border Background="{DynamicResource InputBgBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,5"
+                                        Margin="0,0,0,8">
+                                    <TextBox Text="{Binding ScanTelemetryText, Mode=OneWay}"
+                                             IsReadOnly="True"
+                                             TextWrapping="Wrap"
+                                             BorderThickness="0"
+                                             Background="Transparent"
+                                             Foreground="{DynamicResource TextSecondaryBrush}"
+                                             FontFamily="Consolas"
+                                             FontSize="11.5"
+                                             Padding="0" />
+                                </Border>
+
+                                <Border Background="{DynamicResource SurfaceAltBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,7">
+                                    <TextBox Text="{Binding ScanStatusText, Mode=OneWay}"
+                                             IsReadOnly="True"
+                                             TextWrapping="Wrap"
+                                             BorderThickness="0"
+                                             Background="Transparent"
+                                             Foreground="{DynamicResource TextSecondaryBrush}"
+                                             FontWeight="Medium"
+                                             Padding="0" />
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Right Column: Full-Height Live Scan Activity Log -->
+                    <Grid Grid.Column="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0"
+                                   Text="Live Scan Activity Log"
                                    FontWeight="SemiBold"
-                                   Margin="0,0,0,4" />
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBox Grid.Column="0"
-                                     Text="{Binding ScanFolderPath, UpdateSourceTrigger=PropertyChanged}"
-                                     IsEnabled="{Binding IsNotScanning}"
-                                     Padding="8,6" />
-                            <Button Grid.Column="1"
-                                    Content="Browse..."
-                                    Command="{Binding BrowseScanFolderCommand}"
-                                    Padding="14,6"
-                                    Margin="8,0,0,0" />
-                        </Grid>
-                        <CheckBox Content="Include subfolders when scanning"
-                                  IsChecked="{Binding IncludeSubfolders}"
-                                  IsEnabled="{Binding IsNotScanning}"
-                                  Margin="0,6,0,0" />
-                    </StackPanel>
-
-                    <!-- Scanning Prompt -->
-                    <StackPanel Grid.Row="1" Margin="0,0,0,12">
-                        <TextBlock Text="Scanning Prompt (sidecar JSON outputs are standardized in English; Master Prompts editable in Settings)"
-                                   FontWeight="SemiBold"
-                                   Margin="0,0,0,4" />
-                        <TextBox Text="{Binding ScanPrompt, UpdateSourceTrigger=PropertyChanged}"
-                                 IsEnabled="{Binding IsNotScanning}"
-                                 AcceptsReturn="True"
-                                 TextWrapping="Wrap"
-                                 Height="66"
-                                 VerticalScrollBarVisibility="Auto"
-                                 Padding="8,6" />
-                    </StackPanel>
-
-                    <!-- Sampling Controls -->
-                    <Grid Grid.Row="2" Margin="0,0,0,14" IsEnabled="{Binding IsNotScanning}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="Sampling Preset" FontWeight="SemiBold" Margin="0,0,0,4" />
-                            <ComboBox ItemsSource="{Binding AvailableSamplingPresets}"
-                                      SelectedItem="{Binding SelectedSamplingPreset}"
-                                      Padding="6,5" />
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Interval (seconds, 0.25-600)" FontWeight="SemiBold" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding SamplingIntervalText, UpdateSourceTrigger=PropertyChanged}"
-                                     Padding="8,5" />
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="4">
-                            <TextBlock Text="Max Frames / Clip (1-200)" FontWeight="SemiBold" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding MaxFramesPerClipText, UpdateSourceTrigger=PropertyChanged}"
-                                     Padding="8,5" />
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Actions & Progress -->
-                    <StackPanel Grid.Row="3" Margin="0,0,0,12">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                            <Button Content="Start Scan"
-                                    Command="{Binding StartScanCommand}"
-                                    Style="{StaticResource PrimaryButtonStyle}"
-                                    Padding="18,8"
-                                    Margin="0,0,10,0" />
-
-                            <Button Content="Cancel Scan"
-                                    Command="{Binding CancelScanCommand}"
-                                    Style="{StaticResource DangerButtonStyle}"
-                                    Padding="16,8" />
-                        </StackPanel>
-
-                        <ProgressBar Value="{Binding ScanProgressPercent, Mode=OneWay}"
-                                     Minimum="0"
-                                     Maximum="100"
-                                     Height="10"
-                                     Margin="0,0,0,6" />
-
-                        <Border Background="{DynamicResource InputBgBrush}"
+                                   Margin="0,0,0,6" />
+                        <Border Grid.Row="1"
                                 BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="5"
-                                Padding="8,4"
-                                Margin="0,0,0,6">
-                            <TextBox Text="{Binding ScanTelemetryText, Mode=OneWay}"
-                                     IsReadOnly="True"
-                                     TextWrapping="Wrap"
+                                CornerRadius="8"
+                                Background="{DynamicResource InputBgBrush}">
+                            <ListBox ItemsSource="{Binding ScanLogEntries}"
                                      BorderThickness="0"
                                      Background="Transparent"
-                                     Foreground="{DynamicResource TextSecondaryBrush}"
                                      FontFamily="Consolas"
-                                     FontSize="11.5"
-                                     Padding="0" />
+                                     FontSize="12"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto" />
                         </Border>
-
-                        <TextBox Text="{Binding ScanStatusText, Mode=OneWay}"
-                                 IsReadOnly="True"
-                                 TextWrapping="Wrap"
-                                 BorderThickness="0"
-                                 Background="Transparent"
-                                 Foreground="{DynamicResource TextSecondaryBrush}"
-                                 FontWeight="Medium"
-                                 Padding="0" />
-                    </StackPanel>
-
-                    <!-- Live Scan Activity Log -->
-                    <Border Grid.Row="4"
-                            BorderBrush="{DynamicResource BorderBrush}"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            Background="{DynamicResource InputBgBrush}">
-                        <ListBox ItemsSource="{Binding ScanLogEntries}"
-                                 BorderThickness="0"
-                                 Background="Transparent"
-                                 FontFamily="Consolas"
-                                 FontSize="12"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto" />
-                    </Border>
+                    </Grid>
                 </Grid>
             </TabItem>
 
@@ -247,6 +277,12 @@
                                 <Button Content="Load Project"
                                         Command="{Binding LoadProjectCommand}"
                                         Padding="12,6"
+                                        Margin="0,0,8,0" />
+                                <Button Content="Send to Video Editor →"
+                                        Command="{Binding SendToVideoEditorCommand}"
+                                        ToolTip="One-way copy of generated clips, audio, and beat grid into Module 3: Video Editor (no two-way sync)."
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Padding="14,6"
                                         Margin="0,0,8,0" />
                                 <Button Content="{Binding ExportButtonLabel}"
                                         Command="{Binding ExportTimelineCommand}"
@@ -977,11 +1013,25 @@
             </TabItem>
 
             <!-- ============================================================= -->
-            <!-- TAB 3: AI & MODEL SETTINGS, APPEARANCE & MASTER PROMPTS       -->
+            <!-- TAB 3: MODULE 3 STANDALONE VIDEO EDITOR (STAGE 3A)            -->
+            <!-- ============================================================= -->
+            <TabItem Header="Module 3: Video Editor" Padding="14,7">
+                <views:VideoEditorView DataContext="{Binding VideoEditor}" />
+            </TabItem>
+
+            <!-- ============================================================= -->
+            <!-- TAB 4: VIDEO EDITOR SETTINGS (STANDALONE / RTX 3060 / GT 540M)-->
+            <!-- ============================================================= -->
+            <TabItem Header="Video Editor Settings" Padding="14,7">
+                <views:VideoEditorSettingsView DataContext="{Binding VideoEditorSettings}" />
+            </TabItem>
+
+            <!-- ============================================================= -->
+            <!-- TAB 5: AI & MODEL SETTINGS, APPEARANCE & MASTER PROMPTS       -->
             <!-- ============================================================= -->
             <TabItem Header="AI &amp; Model Settings" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="18">
+                    <StackPanel Margin="18" MaxWidth="1560">
                         <!-- Appearance & Dark Theme Selector -->
                         <Border Background="{DynamicResource SurfaceAltBrush}"
                                 BorderBrush="{DynamicResource BorderBrush}"

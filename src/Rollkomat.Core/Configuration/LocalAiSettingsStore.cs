@@ -27,8 +27,20 @@ public sealed class LocalAiSettingsStore
         }
         else
         {
-            string appDataDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _settingsFilePath = Path.Combine(appDataDir, "Rollkomat", "local-settings.json");
+            // Portable standalone override: if a portable marker or settings file exists next to the executable,
+            // store local settings inside <AppDir>\data\local-settings.json so the entire folder is self-contained.
+            string portableDir = Path.Combine(AppContext.BaseDirectory, "data");
+            string portableSettingsPath = Path.Combine(portableDir, "local-settings.json");
+            string portableMarkerPath = Path.Combine(AppContext.BaseDirectory, "portable.mode");
+            if (File.Exists(portableSettingsPath) || File.Exists(portableMarkerPath))
+            {
+                _settingsFilePath = portableSettingsPath;
+            }
+            else
+            {
+                string appDataDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                _settingsFilePath = Path.Combine(appDataDir, "Rollkomat", "local-settings.json");
+            }
         }
     }
 
@@ -150,7 +162,8 @@ public sealed class LocalAiSettingsStore
                 NetworkModels: networkModels,
                 Module1NetworkProfileId: m1NetworkId,
                 Module2NetworkProfileId: m2NetworkId,
-                SelectedTheme: AppThemeCatalog.ParseOrDefault(persisted.SelectedTheme));
+                SelectedTheme: AppThemeCatalog.ParseOrDefault(persisted.SelectedTheme),
+                VideoEditorSettings: VideoEditorSettings.NormalizeOrDefault(persisted.VideoEditorSettings));
         }
         catch (Exception)
         {
@@ -205,7 +218,8 @@ public sealed class LocalAiSettingsStore
             NetworkModels = persistedNetworkModels,
             Module1NetworkProfileId = settings.Module1NetworkProfileId?.Trim() ?? string.Empty,
             Module2NetworkProfileId = settings.Module2NetworkProfileId?.Trim() ?? string.Empty,
-            SelectedTheme = AppThemeCatalog.NormalizeOrDefault(settings.SelectedTheme).ToString()
+            SelectedTheme = AppThemeCatalog.NormalizeOrDefault(settings.SelectedTheme).ToString(),
+            VideoEditorSettings = settings.EffectiveVideoEditorSettings
         };
 
         string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -246,6 +260,7 @@ public sealed class LocalAiSettingsStore
         public string Module1NetworkProfileId { get; set; } = string.Empty;
         public string Module2NetworkProfileId { get; set; } = string.Empty;
         public string SelectedTheme { get; set; } = string.Empty;
+        public VideoEditorSettings? VideoEditorSettings { get; set; }
     }
 
     private sealed class PersistedNetworkModelProfile

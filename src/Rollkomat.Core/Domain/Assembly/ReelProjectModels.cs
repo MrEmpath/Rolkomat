@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Rollkomat.Core.Ai;
+using Rollkomat.Core.Domain.Editor;
 using Rollkomat.Core.Domain.Scanning;
 
 namespace Rollkomat.Core.Domain.Assembly;
@@ -76,9 +77,10 @@ public sealed record ReelProjectDocument(
     [property: JsonPropertyName("cut_cadence")] CutCadenceMode CutCadence,
     [property: JsonPropertyName("assembly_prompt")] string AssemblyPrompt,
     [property: JsonPropertyName("workspace_assets")] IReadOnlyList<WorkspaceAsset> WorkspaceAssets,
-    [property: JsonPropertyName("timeline_slots")] IReadOnlyList<TimelineSlot> TimelineSlots)
+    [property: JsonPropertyName("timeline_slots")] IReadOnlyList<TimelineSlot> TimelineSlots,
+    [property: JsonPropertyName("video_editor_timeline")] EditorTimelineDocument? VideoEditorTimeline = null)
 {
-    public const string CurrentSchemaVersion = "1.0";
+    public const string CurrentSchemaVersion = "2.0";
 
     /// <summary>
     /// Effective BPM prioritizing manual correction over automatic detection.

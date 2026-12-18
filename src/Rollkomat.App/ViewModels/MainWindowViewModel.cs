@@ -7,8 +7,11 @@ using Rollkomat.App.Themes;
 using Rollkomat.Core.Ai;
 using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
+using Rollkomat.Core.Domain.Assembly;
+using Rollkomat.Core.Domain.Editor;
 using Rollkomat.Core.Domain.Export;
 using Rollkomat.Core.Domain.Scanning;
+using Rollkomat.Core.Editor;
 using Rollkomat.Core.Export;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
@@ -31,6 +34,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly IExistingSidecarDialogService _existingSidecarDialogService;
     private readonly IModule2DialogService _dialogService;
     private readonly AafTimelineExporter _aafTimelineExporter;
+    private readonly IEditorFramePreviewService _editorFramePreviewService;
 
     private readonly AsyncRelayCommand _testConnectionCommand;
     private readonly AsyncRelayCommand _refreshAllModelsCommand;
@@ -83,6 +87,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private string _scanStatusText = "Select a folder with video clips, enter your prompt, and click 'Start Scan'.";
     private string _scanTelemetryText = "AI Metrics: ready (live generation speed & token usage appear after the first frame).";
     private AppTheme _selectedTheme = AppThemeCatalog.DefaultTheme;
+    private int _selectedTabIndex;
+    private VideoEditorSettings _activeVideoEditorSettings = Rollkomat.Core.Configuration.VideoEditorSettings.CreateDefault();
 
     public MainWindowViewModel(
         AppSettings settings,
@@ -104,7 +110,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         AafTimelineExporter aafTimelineExporter,
         IWorkspaceThumbnailService workspaceThumbnailService,
         IClipPreviewTranscodeService clipPreviewTranscodeService,
-        IModule2DialogService module2DialogService)
+        IModule2DialogService module2DialogService,
+        VideoEditorSettingsValidator videoEditorSettingsValidator,
+        VideoEngineDiagnosticsService videoEngineDiagnosticsService,
+        IEditorFramePreviewService editorFramePreviewService)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _aiSettingsStore = aiSettingsStore ?? throw new ArgumentNullException(nameof(aiSettingsStore));
@@ -116,6 +125,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _existingSidecarDialogService = existingSidecarDialogService ?? throw new ArgumentNullException(nameof(existingSidecarDialogService));
         _dialogService = module2DialogService ?? throw new ArgumentNullException(nameof(module2DialogService));
         _aafTimelineExporter = aafTimelineExporter ?? throw new ArgumentNullException(nameof(aafTimelineExporter));
+        _editorFramePreviewService = editorFramePreviewService ?? throw new ArgumentNullException(nameof(editorFramePreviewService));
+        ArgumentNullException.ThrowIfNull(videoEditorSettingsValidator);
+        ArgumentNullException.ThrowIfNull(videoEngineDiagnosticsService);
 
         LocalAiUserSettings loadedAi = _aiSettingsStore.Load(settings);
         _localAiBaseUrl = loadedAi.BaseUrl;
@@ -129,11 +141,30 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _clipSummaryMasterPrompt = loadedAi.EffectiveClipSummaryPrompt;
         _reelAssemblyMasterPrompt = loadedAi.EffectiveReelAssemblyPrompt;
         _selectedTheme = AppThemeCatalog.NormalizeOrDefault(loadedAi.SelectedTheme);
+        _activeVideoEditorSettings = loadedAi.EffectiveVideoEditorSettings;
         ThemeManager.ApplyTheme(_selectedTheme);
 
         LoadVarietyPresetRows(loadedAi.EffectiveVarietyPresets);
         LoadNetworkModelRows(loadedAi.EffectiveNetworkModels);
         RebuildModelChoiceLists();
+
+        VideoEditorSettings = new VideoEditorSettingsViewModel(
+            appSettings: settings,
+            initialSettings: _activeVideoEditorSettings,
+            validator: videoEditorSettingsValidator,
+            diagnosticsService: videoEngineDiagnosticsService,
+            persistSettings: PersistVideoEditorSettings,
+            isExternalBusy: () => IsAnyOperationBusy);
+
+        VideoEditorSettings.SettingsSaved += OnVideoEditorSettingsSaved;
+
+        VideoEditor = new VideoEditorViewModel(
+            previewService: _editorFramePreviewService,
+            getEditorSettings: () => _activeVideoEditorSettings,
+            onQuickPreviewQualityChanged: q => VideoEditorSettings.UpdatePreviewQualityQuick(q),
+            saveUnifiedProjectAsync: () => ReelBuilder!.SaveProjectFromAnyModuleAsync(VideoEditor!.ProjectName),
+            loadUnifiedProjectAsync: () => ReelBuilder!.LoadProjectFromAnyModuleAsync(),
+            dialogService: module2DialogService);
 
         ReelBuilder = new ReelBuilderViewModel(
             appSettings: settings,
@@ -152,7 +183,14 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             exportOrchestrator: timelineExportOrchestrator,
             workspaceThumbnailService: workspaceThumbnailService,
             clipPreviewTranscodeService: clipPreviewTranscodeService,
-            dialogService: module2DialogService);
+            dialogService: module2DialogService,
+            getVideoEditorTimelineForSave: () => VideoEditor.GetDocumentForPersistence(),
+            onVideoEditorTimelineLoaded: doc => VideoEditor.LoadTimelineDocument(
+                doc,
+                doc is null
+                    ? "Loaded legacy v1.0 .rkmproj — Module 3 timeline initialized empty."
+                    : $"Loaded Module 3 timeline ({doc.Clips.Count} clip(s), {doc.Tracks.Count} track(s)) from .rkmproj v2.0."),
+            onSendToVideoEditorRequested: SendModule2ProjectToVideoEditorAsync);
 
         ReelBuilder.BusyStateChanged += OnReelBuilderBusyChanged;
 
@@ -253,6 +291,18 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public AppSettings Settings { get; }
 
     public ReelBuilderViewModel ReelBuilder { get; }
+
+    public VideoEditorViewModel VideoEditor { get; }
+
+    public VideoEditorSettingsViewModel VideoEditorSettings { get; }
+
+    public int SelectedTabIndex
+    {
+        get => _selectedTabIndex;
+        set => SetProperty(ref _selectedTabIndex, value);
+    }
+
+    public bool ShouldStartMaximizedWidescreen => _activeVideoEditorSettings.StartMaximizedWidescreen;
 
     public string LocalSettingsFilePath => _aiSettingsStore.SettingsFilePath;
 
@@ -610,7 +660,100 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             NetworkModels: networkProfiles,
             Module1NetworkProfileId: _selectedModule1NetworkProfileId?.Trim() ?? string.Empty,
             Module2NetworkProfileId: _selectedModule2NetworkProfileId?.Trim() ?? string.Empty,
-            SelectedTheme: _selectedTheme);
+            SelectedTheme: _selectedTheme,
+            VideoEditorSettings: _activeVideoEditorSettings);
+    }
+
+    private string? PersistVideoEditorSettings(VideoEditorSettings updatedSettings)
+    {
+        _activeVideoEditorSettings = Rollkomat.Core.Configuration.VideoEditorSettings.NormalizeOrDefault(updatedSettings);
+        try
+        {
+            LocalAiUserSettings candidate = BuildCurrentAiSettings();
+            ValidationResult validation = _aiSettingsValidator.Validate(candidate, requireModelId: false);
+            LocalAiUserSettings toSave = validation.IsValid
+                ? candidate
+                : _aiSettingsStore.Load(Settings) with { VideoEditorSettings = _activeVideoEditorSettings };
+            _aiSettingsStore.Save(toSave);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    private void OnVideoEditorSettingsSaved(object? sender, VideoEditorSettings updated)
+    {
+        _activeVideoEditorSettings = Rollkomat.Core.Configuration.VideoEditorSettings.NormalizeOrDefault(updated);
+        VideoEditor.ApplyEditorSettings(_activeVideoEditorSettings);
+    }
+
+    private async Task SendModule2ProjectToVideoEditorAsync(ReelProjectDocument module2Project)
+    {
+        if (VideoEditor.HasAnyClips)
+        {
+            bool confirm = _dialogService.ConfirmYesNo(
+                "Replace Module 3 Video Editor Timeline?",
+                "Module 3 already contains clips. Sending the Module 2 reel will replace the Module 3 timeline (one-way copy; Module 2 remains independent and source files are untouched). Continue?");
+            if (!confirm)
+            {
+                return;
+            }
+        }
+
+        // Gather read-only source durations & audio-stream presence off the UI thread so linked A1 and A2 tracks have exact bounds.
+        var pathsToProbe = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (TimelineSlot slot in module2Project.TimelineSlots)
+        {
+            if (slot.AssetKind == WorkspaceAssetKind.Video &&
+                !string.IsNullOrWhiteSpace(slot.AssetFilePath) &&
+                System.IO.File.Exists(slot.AssetFilePath))
+            {
+                pathsToProbe.Add(System.IO.Path.GetFullPath(slot.AssetFilePath.Trim()));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(module2Project.AudioTrackPath) &&
+            System.IO.File.Exists(module2Project.AudioTrackPath))
+        {
+            pathsToProbe.Add(System.IO.Path.GetFullPath(module2Project.AudioTrackPath.Trim()));
+        }
+
+        var metadataMap = new Dictionary<string, EditorSourceMediaMetadata>(StringComparer.OrdinalIgnoreCase);
+        double defaultStillDur = _activeVideoEditorSettings.DefaultStillDurationSeconds;
+
+        await Task.Run(async () =>
+        {
+            foreach (string path in pathsToProbe)
+            {
+                try
+                {
+                    EditorProbedMediaInfo info = await _editorFramePreviewService.ProbeMediaAsync(path, defaultStillDur, CancellationToken.None);
+                    metadataMap[path] = new EditorSourceMediaMetadata(
+                        DurationSeconds: info.DurationSeconds,
+                        HasAudioStream: info.HasAudioStream,
+                        Width: info.Width,
+                        Height: info.Height,
+                        Fps: info.Fps);
+                }
+                catch (Exception)
+                {
+                    // Non-fatal: mapper falls back safely to slot/project durations if FFprobe is unavailable.
+                }
+            }
+        });
+
+        EditorTimelineDocument mapped = Module2ToEditorMapper.MapFromModule2(
+            module2Project,
+            mediaMetadataByPath: metadataMap,
+            defaultSnapToBeats: _activeVideoEditorSettings.DefaultSnapToBeats,
+            defaultRippleEdit: _activeVideoEditorSettings.DefaultRippleEdit);
+
+        VideoEditor.LoadTimelineDocument(
+            mapped,
+            $"Imported one-way copy from Module 2 ('{mapped.ProjectName}': {mapped.Clips.Count} clip(s){(mapped.BeatGrid is not null ? $", Beat Grid {mapped.BeatGrid.Bpm:0.#} BPM" : string.Empty)}).");
+        SelectedTabIndex = 2;
     }
 
     private void PersistThemeSelection(AppTheme theme)
@@ -1313,6 +1456,7 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
             row.RaiseCommandStates();
         }
         ReelBuilder.RefreshCommandStates();
+        VideoEditorSettings.RaiseCommandStates();
     }
 
     private static bool IsDefaultPrompt(string? value, string builtInDefault) =>
@@ -1349,6 +1493,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        VideoEditorSettings.SettingsSaved -= OnVideoEditorSettingsSaved;
+        VideoEditor.Dispose();
         ReelBuilder.BusyStateChanged -= OnReelBuilderBusyChanged;
         ReelBuilder.Dispose();
 

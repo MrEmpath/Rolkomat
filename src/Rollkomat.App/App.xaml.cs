@@ -9,6 +9,7 @@ using Rollkomat.App.Views;
 using Rollkomat.Core.Ai;
 using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
+using Rollkomat.Core.Editor;
 using Rollkomat.Core.Export;
 using Rollkomat.Core.Media;
 using Rollkomat.Core.Scanning;
@@ -39,10 +40,18 @@ public partial class App : Application
 
         var tokenProtector = new WindowsDpapiTokenProtector();
         var aiSettingsStore = new LocalAiSettingsStore(tokenProtector);
+        LocalAiUserSettings initialUserSettings = aiSettingsStore.Load(settings);
+        PortableToolResolution portableTools = PortableToolPathResolver.Resolve(
+            settings,
+            initialUserSettings.EffectiveVideoEditorSettings);
+
+        string activeFfmpeg = portableTools.FfmpegExecutablePath;
+        string activeFfprobe = portableTools.FfprobeExecutablePath;
+
         var aiSettingsValidator = new LocalAiSettingsValidator();
         var scanValidator = new VideoScanValidator();
         var discoveryService = new VideoFileDiscoveryService();
-        var mediaService = new FfmpegVideoMediaService(settings.FfmpegPath, settings.FfprobePath);
+        var mediaService = new FfmpegVideoMediaService(activeFfmpeg, activeFfprobe);
         var aiClient = new OpenAiCompatibleLocalAiClient(_httpClient);
         var sidecarWriter = new SidecarJsonWriter();
         var sidecarReader = new SidecarJsonReader();
@@ -56,14 +65,14 @@ public partial class App : Application
 
         var reelProjectValidator = new ReelProjectValidator();
         var workspaceAssetLoader = new WorkspaceAssetLoader(sidecarReader);
-        var audioBpmService = new FfmpegAudioBpmService(settings.FfmpegPath, settings.FfprobePath);
+        var audioBpmService = new FfmpegAudioBpmService(activeFfmpeg, activeFfprobe);
         var reelAssemblyOrchestrator = new ReelAssemblyOrchestrator(
             reelProjectValidator,
             aiSettingsValidator,
             aiClient);
-        var previewRenderService = new FfmpegPreviewRenderService(settings.FfmpegPath);
+        var previewRenderService = new FfmpegPreviewRenderService(activeFfmpeg);
         var reelProjectStore = new ReelProjectStore(reelProjectValidator);
-        var exportMediaProbeService = new FfmpegExportMediaProbeService(settings.FfprobePath);
+        var exportMediaProbeService = new FfmpegExportMediaProbeService(activeFfprobe);
         var timelineExportValidator = new TimelineExportValidator();
         var xmlExporter = new Fcp7XmlTimelineExporter();
         var vegasTextEdlExporter = new VegasTextEdlTimelineExporter();
@@ -76,9 +85,14 @@ public partial class App : Application
             vegasTextEdlExporter,
             cmxEdlExporter,
             aafTimelineExporter);
-        var workspaceThumbnailService = new FfmpegWorkspaceThumbnailService(settings.FfmpegPath, settings.FfprobePath);
-        var clipPreviewTranscodeService = new FfmpegClipPreviewTranscodeService(settings.FfmpegPath, settings.FfprobePath);
+        var workspaceThumbnailService = new FfmpegWorkspaceThumbnailService(activeFfmpeg, activeFfprobe);
+        var clipPreviewTranscodeService = new FfmpegClipPreviewTranscodeService(activeFfmpeg, activeFfprobe);
         var module2DialogService = new WpfModule2DialogService();
+        var videoEditorSettingsValidator = new VideoEditorSettingsValidator();
+        var videoEngineDiagnosticsService = new VideoEngineDiagnosticsService();
+        var editorFramePreviewService = new FfmpegEditorFramePreviewService(
+            settings,
+            () => _mainViewModel?.VideoEditorSettings.BuildSettingsOrDefault() ?? initialUserSettings.EffectiveVideoEditorSettings);
 
         _mainViewModel = new MainWindowViewModel(
             settings,
@@ -100,7 +114,10 @@ public partial class App : Application
             aafTimelineExporter,
             workspaceThumbnailService,
             clipPreviewTranscodeService,
-            module2DialogService);
+            module2DialogService,
+            videoEditorSettingsValidator,
+            videoEngineDiagnosticsService,
+            editorFramePreviewService);
 
         var mainWindow = new MainWindow(_mainViewModel);
         MainWindow = mainWindow;

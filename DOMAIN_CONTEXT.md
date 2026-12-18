@@ -8,7 +8,7 @@ This document is the living domain knowledge base maintained by `project-owner`.
 
 Editing short-form reels ("rolki") from folders of raw video clips is time-consuming: editors must watch every clip (ranging from a few seconds to several minutes in HD or 4K), log usable moments, match pacing to music tempo, assemble rough cuts, iterate on weak shots, and transfer the timeline into an NLE for final polish.
 
-**Rollkomat** automates the repetitive discovery and rough-cut assembly stages **100% locally on Windows** without ever altering source media, outputting a timeline ready for finishing in **VEGAS Pro 19**.
+**Rollkomat** automates discovery, rough-cut assembly, and standalone multi-track short-form video editing **100% locally on Windows** without ever altering source media, supporting both direct standalone `.mp4` delivery and optional timeline interchange with **VEGAS Pro 19**.
 
 ---
 
@@ -38,7 +38,10 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
 | **Cut Cadence & Minimum Repeat Gap** | Musical cut pacing (`1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` beats or `AI Mode`) combined with a configurable minimum timeline spacing in seconds before the same source video clip may be reused (preventing back-to-back reuse when `> 0`). |
 | **Overflow Slot** | Extra timeline slot appended beyond target duration when the user explicitly overrides a `Must-include` count warning so all required assets receive slots that can be manually removed later. |
 | **Shot Locking & Iterative Regeneration** | After previewing a generated reel in Module 2, the user can lock satisfying timeline slots/shots and request a new generation pass that replaces only the unlocked slots (deterministically merged in C#) while preserving locked segments and music alignment. |
-| **VEGAS Pro 19 Interchange Formats** | User-selectable project export format: **EDL** (CMX 3600 text), **XML** (Final Cut Pro 7 / Premiere XML), or **AAF** (Advanced Authoring Format via local `pyaaf2` bridge). |
+| **VEGAS Pro 19 Interchange Formats** | User-selectable project export format: **VegasTextEdl** (native 30-column `.txt`), **EDL** (CMX 3600 text), **XML** (Final Cut Pro 7 / Premiere XML), or **AAF** (Advanced Authoring Format via local `pyaaf2` bridge). |
+| **Module 3 (Video Editor)** | Standalone multi-track non-linear video editor tab (`V1..Vn`, `A1..An`, `T1..Tn`) for full editing autonomy inside Rollkomat, receiving one-way project handoffs from Module 2 (`Send to Video Editor`) or editing standalone media from scratch. |
+| **Video Editor Settings** | Dedicated fifth settings tab grouping standalone/portable binary & cache paths, hardware capability presets (NVIDIA RTX 3060 vs. legacy/low-end GPU CPU fallback such as GeForce GT 540M), preview quality/FPS caps, audio backend/latency, speed-audio policy, default MP4 encoder, and timeline defaults. |
+| **Beat Grid Reference (Module 3)** | Optional BPM, beat offset, and audio start offset metadata copied one-way from Module 2 into Module 3 to render beat markers and enable `Snap to Beats` on the multi-track timeline without synchronizing changes back to Module 2. |
 
 ---
 
@@ -88,12 +91,31 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
    - Atomic file writes into user-selected destination (default `%LocalAppData%\Rollkomat\Exports\<ProjectName>_VEGAS.<ext>`, independent of `.rkmproj` save state), with hard rejection against overwriting source media, `.rollkomat.json`, or `.rkmproj`.
    - `pyaaf2` environment check (`tools/aaf_bridge.py --check`) accessible in Settings and pre-flight before AAF export, plus post-export summary dialog with **Open Export Folder** button.
 
+### Module 3 — Standalone Multi-Track Video Editor (Phased Delivery: Stages 3A, 3B, 3C, 3D)
+
+#### Stage 3A — Widescreen 16:9 UI, Timeline Foundation, Video Editor Settings & `.rkmproj` v2.0 (Approved — `feature/module3-timeline-foundation`)
+1. **16:9 Fullscreen Horizontal (1920×1080) UI Adaptation:**
+   - Adapt `MainWindow` and all 5 tabs (`Module 1: Video Scanner`, `Module 2: Reel Builder`, `Module 3: Video Editor`, `Video Editor Settings`, `Settings`) for ergonomic 1920×1080 horizontal fullscreen operation (optional maximized widescreen startup, responsive proportions, resizable `GridSplitter` NLE panes in Module 3) while maintaining usability down to `1024×720`.
+2. **Dedicated `Video Editor Settings` Tab & Portable Hardware Adaptability (RTX 3060 ↔ GT 540M):**
+   - Provide 1-click Hardware Profiles (`Auto`, `High Performance — RTX 3060 / Modern GPU`, `Legacy / Low-End GPU Safe Mode — e.g. GT 540M`) plus granular settings persisted in local user settings: preview quality (`360p`/`540p`/`720p`/`1080p`), preview target FPS (`15`/`24`/`30`/`Match`), hardware decoder mode (`Auto`, `D3D11VA`, `CUDA/NVDEC`, `Software CPU`), Skia surface backend (`CPU Raster Safe` / `GPU Hardware`), decode threads, frame cache MB, auto-proxy 4K threshold, audio output backend (`WASAPI`/`WaveOut`), audio latency (`40–250 ms`), sample rate (`48000`/`44100 Hz`), speed-change audio policy (`Auto-mute` / `Pitch-preserved`), default MP4 export encoder (`Auto NVENC->x264`, `NVENC H.264`, `NVENC HEVC`, `CPU libx264`), default export quality, and timeline editing defaults (`Snap to Beats`, `Ripple Edit`, default transition/still duration, `Undo` depth, maximized startup).
+   - Resolve portable tools (`ffmpeg.exe`, `ffprobe.exe`, and `FFmpeg Shared DLLs` for Stage 3B) in deterministic standalone-first order: `<AppDir>\ffmpeg\` → user-configured portable path → `%LocalAppData%\Rollkomat\ffmpeg-shared\` → system `PATH`, with optional portable cache directory (`<AppDir>\cache\`) and a `Check Video Engine & Portable Tools` diagnostic action.
+3. **One-Way Handoff from Module 2 (`Send to Video Editor`):**
+   - Copies Module 2 timeline slots (`V1`), linked original clip audio (`A1`, honoring `MuteOriginalClipAudio`), `.mp3` soundtrack (`A2`), an empty text track (`T1`), and `BeatGridReference` (`BPM`, `BeatOffset`, `AudioStart`) into Module 3 with zero two-way synchronization; prompts for confirmation before overwriting an existing non-empty Module 3 timeline.
+4. **Interactive Multi-Track Timeline Foundation & `.rkmproj` v2.0:**
+   - Supports dynamic Video (`V1..Vn`), Audio (`A1..An`), and Text (`T1..Tn`) tracks with `Mute`, `Solo`, `Lock`, add/remove; Editor Media Bin with Drag & Drop (video, still images, `.mp3`/`.wav` audio) and `+ Text Clip`; drag-to-move clips horizontally and across compatible tracks; left/right edge trim strictly clamped to `[0, SourceTotalDuration]`; `Split at Playhead (S)`; `Delete`; `Duplicate`; `Snap to Beats / Clip Edges / Playhead`; `Ripple Edit` toggle; zoom (`Ctrl+Wheel` + slider); bounded `Undo / Redo` (`Ctrl+Z` / `Ctrl+Y`); and read-only playhead frame/still/text preview in Stage 3A.
+   - Upgrades `.rkmproj` backward-compatibly to `schema_version: "2.0"` carrying optional `video_editor_timeline` alongside Module 2 state; existing `v1.0` files load cleanly.
+
+#### Planned Subsequent Stages (Approved Roadmap — Separate Feature Branches)
+- **Stage 3B (`feature/module3-realtime-engine-adjustments`):** Real-time playback & composition engine (**Option B**: `FFmpeg.AutoGen` + `SkiaSharp` + `NAudio`), portable `FFmpeg Shared DLLs` staging in `scripts/setup-tools.ps1`, hardware/software decode fallback (RTX 3060 ↔ GT 540M), live color/geometry/speed Inspector (`Brightness`, `Contrast`, `Saturation`, `Exposure`, `Temperature/Tint`, `Scale`, `Position X/Y`, `Rotation`, `Opacity`, `Speed 0.25x–4.0x`), and live Text/Title rendering.
+- **Stage 3C (`feature/module3-transitions-and-audio-fades`):** Live video transitions (`Crossfade/Dissolve`, `Fade to Black/White`, `Slide`, `Wipe`, `Zoom`) using beat-preserving handle mechanics + audio volume, `Fade In/Out`, and `Audio Crossfade`.
+- **Stage 3D (`feature/module3-mp4-render-and-vegas-export`):** Direct full-quality `.mp4` render (`h264_nvenc`/`hevc_nvenc` + `libx264` CPU fallback, 1080p/4K) + multi-track `Module 3 -> VEGAS Pro 19` export (`VegasTextEdl`, `XML`, `AAF`, `EDL`) with automatic transparent `.png` title cards for text overlays and a format compatibility report.
+
 ### Explicitly Out-of-Scope (Unless Approved Later)
 - Destructive editing, re-encoding, or trimming original source media files in place.
 - Uploading raw source video files to cloud services (Module 1 sends only downscaled temporary JPEG frames; Module 2 sends only text sidecar JSON/prompts when an `[Online]` model is explicitly chosen and confirmed).
 - User accounts, SaaS synchronization, telemetry, or cloud billing/cost-tracking dashboards.
 - Cross-platform support (macOS, Linux, Android, Web).
-- Full NLE replacement (color grading, complex VFX, audio mastering — handled later in VEGAS Pro 19).
+- Importing projects from VEGAS Pro 19 back into Rollkomat (interchange remains strictly one-way `Rollkomat -> VEGAS Pro 19`).
 - Proprietary binary `.veg` file reverse-engineering.
 
 ---
@@ -164,3 +186,6 @@ Editing short-form reels ("rolki") from folders of raw video clips is time-consu
 - **2026-12-16 — Custom Application Icon & Header Brand Mark Approved (`feature/app-icon-and-branding`):**
   - Approved the **"Monogram 'R' (Filmstrip 9:16 + Beat Waveform)"** dark rounded-square (squircle) icon as Rollkomat's official visual identity, replacing the default Windows/WPF placeholder icon everywhere.
   - Approved storing transparent-corner assets in `src/Rollkomat.App/Assets/` (`Rollkomat.ico` containing 16, 24, 32, 48, 64, 128, and 256 px PNG-encoded frames, plus `Rollkomat.png` at 256×256 px), wiring `<ApplicationIcon>` in `Rollkomat.App.csproj`, centrally attaching the icon across all 6 WPF windows via `WindowChromeHelper` (with defensive fallback), and displaying a `36×36 px` high-quality brand mark beside the `Rollkomat` title in `MainWindow.xaml`.
+- **2026-12-18 — Module 3 Standalone Video Editor Roadmap (Option B) & Stage 3A Approved (`feature/module3-timeline-foundation`):**
+  - Approved evolving Rollkomat toward full standalone short-form editing autonomy (direct `.mp4` rendering plus optional one-way `Rollkomat -> VEGAS Pro 19` export using auto-baked transparent `.png` overlays for text tracks) delivered across 4 sequential feature branches: **Stage 3A** (`feature/module3-timeline-foundation`), **Stage 3B** (`feature/module3-realtime-engine-adjustments`, Option B `FFmpeg.AutoGen` + `SkiaSharp` + `NAudio`), **Stage 3C** (`feature/module3-transitions-and-audio-fades`), and **Stage 3D** (`feature/module3-mp4-render-and-vegas-export`).
+  - Approved optimizing the entire Rollkomat UI and Module 3 for **16:9 horizontal fullscreen (1920×1080)**, adding a dedicated **`Video Editor Settings`** tab for standalone portable binary/cache resolution and hardware adaptability (NVIDIA RTX 3060 optimization with legacy/low-end GPU CPU safe mode e.g. GeForce GT 540M), one-way `Send to Video Editor` handoff from Module 2 (without two-way sync), and backward-compatible **`.rkmproj` v2.0** persistence.

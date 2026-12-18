@@ -11,6 +11,7 @@ using Rollkomat.Core.Assembly;
 using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain;
 using Rollkomat.Core.Domain.Assembly;
+using Rollkomat.Core.Domain.Editor;
 using Rollkomat.Core.Domain.Export;
 using Rollkomat.Core.Domain.Scanning;
 using Rollkomat.Core.Export;
@@ -71,6 +72,9 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly IWorkspaceThumbnailService _workspaceThumbnailService;
     private readonly IClipPreviewTranscodeService _clipPreviewTranscodeService;
     private readonly IModule2DialogService _dialogService;
+    private readonly Func<EditorTimelineDocument?>? _getVideoEditorTimelineForSave;
+    private readonly Action<EditorTimelineDocument?>? _onVideoEditorTimelineLoaded;
+    private readonly Func<ReelProjectDocument, Task>? _onSendToVideoEditorRequested;
 
     private readonly AsyncRelayCommand _addFilesCommand;
     private readonly AsyncRelayCommand _addFolderCommand;
@@ -89,6 +93,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     private readonly AsyncRelayCommand _saveProjectCommand;
     private readonly AsyncRelayCommand _loadProjectCommand;
     private readonly AsyncRelayCommand _exportTimelineCommand;
+    private readonly AsyncRelayCommand _sendToVideoEditorCommand;
     private readonly RelayCommand<TimelineSlotItemViewModel> _removeSlotCommand;
     private readonly RelayCommand _copyStatusCommand;
     private readonly RelayCommand _copyActivityLogCommand;
@@ -164,7 +169,10 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         TimelineExportOrchestrator exportOrchestrator,
         IWorkspaceThumbnailService workspaceThumbnailService,
         IClipPreviewTranscodeService clipPreviewTranscodeService,
-        IModule2DialogService dialogService)
+        IModule2DialogService dialogService,
+        Func<EditorTimelineDocument?>? getVideoEditorTimelineForSave = null,
+        Action<EditorTimelineDocument?>? onVideoEditorTimelineLoaded = null,
+        Func<ReelProjectDocument, Task>? onSendToVideoEditorRequested = null)
     {
         _appSettings = appSettings ?? throw new ArgumentNullException(nameof(appSettings));
         _getCurrentAiSettings = getCurrentAiSettings ?? throw new ArgumentNullException(nameof(getCurrentAiSettings));
@@ -183,6 +191,9 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _workspaceThumbnailService = workspaceThumbnailService ?? throw new ArgumentNullException(nameof(workspaceThumbnailService));
         _clipPreviewTranscodeService = clipPreviewTranscodeService ?? throw new ArgumentNullException(nameof(clipPreviewTranscodeService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _getVideoEditorTimelineForSave = getVideoEditorTimelineForSave;
+        _onVideoEditorTimelineLoaded = onVideoEditorTimelineLoaded;
+        _onSendToVideoEditorRequested = onSendToVideoEditorRequested;
 
         AvailableFrameRates = Enum.GetValues<SupportedFrameRate>()
             .Select(f => new FrameRateOption(f, ReelFormatCatalog.GetFrameRateDisplayName(f)))
@@ -265,6 +276,10 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _exportTimelineCommand = new AsyncRelayCommand(
             ExportTimelineAsync,
             () => CanRunWhenIdle() && TimelineSlots.Count > 0,
+            HandleCommandError);
+        _sendToVideoEditorCommand = new AsyncRelayCommand(
+            SendToVideoEditorAsync,
+            () => CanRunWhenIdle() && _onSendToVideoEditorRequested is not null && (TimelineSlots.Count > 0 || WorkspaceAssets.Count > 0 || HasAudioTrack),
             HandleCommandError);
         _removeSlotCommand = new RelayCommand<TimelineSlotItemViewModel>(
             RemoveTimelineSlot,
@@ -820,6 +835,7 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
     public ICommand SaveProjectCommand => _saveProjectCommand;
     public ICommand LoadProjectCommand => _loadProjectCommand;
     public ICommand ExportTimelineCommand => _exportTimelineCommand;
+    public ICommand SendToVideoEditorCommand => _sendToVideoEditorCommand;
     public ICommand RemoveSlotCommand => _removeSlotCommand;
     public ICommand CopyStatusCommand => _copyStatusCommand;
     public ICommand CopyActivityLogCommand => _copyActivityLogCommand;
@@ -846,7 +862,35 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         _saveProjectCommand.RaiseCanExecuteChanged();
         _loadProjectCommand.RaiseCanExecuteChanged();
         _exportTimelineCommand.RaiseCanExecuteChanged();
+        _sendToVideoEditorCommand.RaiseCanExecuteChanged();
         _removeSlotCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Invokes unified .rkmproj v2.0 saving from either Module 2 or Module 3.
+    /// </summary>
+    public Task SaveProjectFromAnyModuleAsync(string? preferredProjectName = null) =>
+        SaveProjectCoreAsync(preferredProjectName);
+
+    /// <summary>
+    /// Invokes unified .rkmproj v2.0 loading from either Module 2 or Module 3.
+    /// </summary>
+    public Task LoadProjectFromAnyModuleAsync() => LoadProjectAsync();
+
+    private async Task SendToVideoEditorAsync()
+    {
+        if (_onSendToVideoEditorRequested is null)
+        {
+            return;
+        }
+
+        if (!TryBuildProjectDocument(out ReelProjectDocument? document, out string error))
+        {
+            StatusText = error;
+            return;
+        }
+
+        await _onSendToVideoEditorRequested(document!);
     }
 
     /// <summary>
@@ -1932,7 +1976,9 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         AppendLog($"[TIMELINE] Manually removed slot #{removedIdx} ('{removedName}').");
     }
 
-    private async Task SaveProjectAsync()
+    private Task SaveProjectAsync() => SaveProjectCoreAsync(preferredProjectName: null);
+
+    private async Task SaveProjectCoreAsync(string? preferredProjectName)
     {
         if (!TryBuildProjectDocument(out ReelProjectDocument? document, out string error))
         {
@@ -1943,10 +1989,20 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
         string defaultDir = ReelProjectStore.GetDefaultProjectsDirectory(_appSettings);
         Directory.CreateDirectory(defaultDir);
 
-        string safeBaseName = string.IsNullOrWhiteSpace(ProjectName) ? "MyReel" : ProjectName.Trim();
+        string candidateName = !string.IsNullOrWhiteSpace(preferredProjectName) &&
+                               TimelineSlots.Count == 0 &&
+                               string.Equals(ProjectName?.Trim(), "MyReel", StringComparison.OrdinalIgnoreCase)
+            ? preferredProjectName.Trim()
+            : (string.IsNullOrWhiteSpace(ProjectName) ? "MyReel" : ProjectName.Trim());
+        string safeBaseName = string.Join("_", candidateName.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+        if (string.IsNullOrWhiteSpace(safeBaseName))
+        {
+            safeBaseName = "MyReel";
+        }
+
         var dialog = new SaveFileDialog
         {
-            Title = "Save Rollkomat Reel Project (.rkmproj — kept separate from video sidecars)",
+            Title = "Save Rollkomat Project (.rkmproj v2.0 — kept separate from video sidecars)",
             InitialDirectory = defaultDir,
             FileName = $"{safeBaseName}{ReelProjectValidator.ProjectFileExtension}",
             Filter = "Rollkomat Reel Project (*.rkmproj)|*.rkmproj",
@@ -2080,10 +2136,14 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             NotifyWorkspaceChanged();
             EnqueueThumbnailLoading(loadedRows);
             ApplyTimelineSlots(doc.TimelineSlots);
+            _onVideoEditorTimelineLoaded?.Invoke(doc.VideoEditorTimeline);
 
             OnPropertyChanged(nameof(AudioInfoSummary));
             OperationProgressPercent = 100.0;
-            StatusText = $"Loaded project '{doc.ProjectName}' ({WorkspaceAssets.Count} workspace asset(s), {TimelineSlots.Count} timeline slot(s)).";
+            string editorPart = doc.VideoEditorTimeline is { Clips.Count: > 0 } ed
+                ? $", Module 3: {ed.Clips.Count} clip(s)"
+                : string.Empty;
+            StatusText = $"Loaded project '{doc.ProjectName}' ({WorkspaceAssets.Count} workspace asset(s), {TimelineSlots.Count} timeline slot(s){editorPart}).";
             AppendLog($"[PROJECT] Loaded '{dialog.FileName}'.");
         }
         catch (OperationCanceledException) when (_operationCts?.IsCancellationRequested == true)
@@ -2399,7 +2459,8 @@ public sealed class ReelBuilderViewModel : ObservableObject, IDisposable
             CutCadence: SelectedCutCadenceOption.Value,
             AssemblyPrompt: AssemblyPrompt ?? string.Empty,
             WorkspaceAssets: WorkspaceAssets.Select(a => a.ToWorkspaceAsset()).ToArray(),
-            TimelineSlots: TimelineSlots.Select(s => s.Slot).ToArray());
+            TimelineSlots: TimelineSlots.Select(s => s.Slot).ToArray(),
+            VideoEditorTimeline: _getVideoEditorTimelineForSave?.Invoke());
 
         ValidationResult validation = _projectValidator.ValidateProjectDocument(candidate);
         if (!validation.IsValid)

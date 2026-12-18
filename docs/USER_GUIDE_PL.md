@@ -1,19 +1,22 @@
 # Instrukcja Użytkowania — Rollkomat
 
-**Rollkomat** to lokalna aplikacja desktopowa dla systemu Windows (działająca **100% offline**), stworzona z myślą o szybkim przygotowywaniu krótkich form wideo („rolek” / reelsów) z surowych nagrań HD i 4K oraz płynnym przenoszeniu gotowej osi czasu do programu **VEGAS Pro 19**.
+**Rollkomat** to lokalna, w pełni przenośna (**standalone / portable**) aplikacja desktopowa dla systemu Windows (działająca **100% offline**), zoptymalizowana pod **tryb pełnoekranowy 16:9 (1920×1080)** i stworzona do szybkiego montażu krótkich form wideo („rolek” / reelsów) z surowych nagrań HD i 4K — z wbudowanym wielościeżkowym edytorem wideo oraz opcjonalnym jednokierunkowym eksportem do **VEGAS Pro 19**.
 
-> **Nienaruszalna zasada bezpieczeństwa (Non-Destructive):** Rollkomat **nigdy** nie modyfikuje, nie nadpisuje, nie przycina, nie zmienia nazw ani nie usuwa Twoich oryginalnych plików wideo, zdjęć ani muzyki `.mp3`. Wszystkie oryginalne media są otwierane wyłącznie w trybie **tylko do odczytu (read-only)**.
+> **Nienaruszalna zasada bezpieczeństwa (Non-Destructive):** Rollkomat **nigdy** nie modyfikuje, nie nadpisuje, nie przycina, nie zmienia nazw ani nie usuwa Twoich oryginalnych plików wideo, zdjęć ani muzyki `.mp3`/`.wav`. Wszystkie oryginalne media są otwierane wyłącznie w trybie **tylko do odczytu (read-only)**.
 
 ---
 
 ## 1. Jak działa Rollkomat? (Ogólny przepływ pracy)
 
-Zamiast ręcznie oglądać dziesiątki lub setki surowych ujęć, zapisywać dobre momenty i ręcznie docinać je do rytmu muzyki, Rollkomat dzieli pracę na **cztery przejrzyste etapy**:
+Zamiast ręcznie oglądać dziesiątki lub setki surowych ujęć, zapisywać dobre momenty i ręcznie docinać je do rytmu muzyki, Rollkomat dzieli pracę na **pięć przejrzystych zakładek**:
 
-1. **Konfiguracja (`LM Studio Settings`)** — łączysz Rollkomat z lokalnym serwerem AI (domyślnie **LM Studio**) i wskazujesz dwa modele: model z „wzrokiem” (**Vision**) do oglądania klatek wideo oraz model tekstowy (**Text LLM**) do układania montażu.
-2. **Moduł 1: Skaner Wideo (`Module 1: Video Scanner`)** — wskazujesz folder z nagraniami. Program wyciąga z każdego klipu kilka tymczasowych, pomniejszonych klatek, wysyła je do lokalnego modelu Vision i zapisuje obok każdego filmu lekki plik tekstowy z opisem (`<nazwa_klipu>.rollkomat.json`).
-3. **Moduł 2: Kreator Rolki (`Module 2: Reel Builder`)** — wrzucasz przeskanowane klipy (oraz opcjonalnie zdjęcia `.jpg`/`.png`/`.bmp` i muzykę `.mp3`). Program wykrywa tempo muzyki (**BPM**), buduje siatkę rytmiczną i prosi lokalny model tekstowy o ułożenie montażu zgodnie z Twoim opisem. Możesz obejrzeć szybki podgląd, zablokować udane ujęcia (**Lock**) i wygenerować resztę od nowa (**Regenerate Unlocked**).
-4. **Eksport do VEGAS Pro 19** — zapisujesz gotową oś czasu w formacie `XML`, `VEGAS Text EDL (.txt)`, `CMX 3600 (.edl)` lub `AAF (.aaf)` i otwierasz ją w VEGAS Pro 19, aby nałożyć korekcję kolorów, przejścia, napisy i wyrenderować finalny film.
+1. **`AI & Model Settings`** — wybór jednego z 5 ciemnych motywów, połączenie z lokalnym serwerem AI (**LM Studio**) lub opcjonalnymi modelami `[Online]` oraz wybór modeli **Vision** (Moduł 1) i **Text LLM** (Moduł 2).
+2. **`Module 1: Video Scanner`** — wskazujesz folder z nagraniami. Program wyciąga kilka tymczasowych, pomniejszonych klatek z każdego klipu, wysyła je do modelu Vision i zapisuje lekki plik opisu (`<nazwa_klipu>.rollkomat.json`) obok filmu.
+3. **`Module 2: Reel Builder`** — wrzucasz przeskanowane klipy (oraz opcjonalnie zdjęcia `.jpg`/`.png`/`.bmp` i muzykę `.mp3`). Program rysuje falę dźwiękową, wykrywa **BPM**, układa montaż do rytmu, pozwala blokować ujęcia (**Lock**) i regenerować resztę (**Regenerate Unlocked**), a następnie przekazać oś czasu do Modułu 3 (**`Send to Video Editor →`**) lub wyeksportować ją do **VEGAS Pro 19**.
+4. **`Module 3: Video Editor`** — wbudowany, wielościeżkowy edytor wideo (`T1..Tn` Tekst, `V1..Vn` Wideo/Zdjęcia, `A1..An` Audio) z koszykiem mediów (Drag & Drop), podglądem klatki i napisów pod głowicą (playhead), Inspektorem klipu, przycinaniem krawędzi, cięciem `Split (S)`, przyciąganiem do beatów (`Snap to Beats`), `Ripple Edit` i historią `Undo/Redo`.
+5. **`Video Editor Settings`** — dedykowana zakładka ustawień przenośności i sprzętu (jednym kliknięciem przełączysz profil **NVIDIA RTX 3060** lub **Legacy / Low-End GPU Safe Mode**, np. GeForce GT 540M; skonfigurujesz jakość/FPS podglądu, bufor audio, przenośne ścieżki `<AppDir>\ffmpeg\` oraz uruchomisz diagnostykę sprzętu).
+
+> **Tryb pełnoekranowy 16:9 (1920×1080):** W dowolnym momencie naciśnij **`F11`** (lub kliknij **`⛶ Fullscreen (F11)`** w górnym pasku; **`Esc`** lub **`F11`** przywraca okno), aby pracować na pełnym ekranie panoramicznym. Automatyczny start zmaksymalizowany możesz zmienić w **Video Editor Settings**.
 
 ---
 
@@ -174,7 +177,37 @@ Możesz dodawać pliki przyciskami lub **przeciągając je bezpośrednio z Ekspl
    - Zaznacz udane ujęcia jako **Locked**.
    - Kliknij **`Regenerate Unlocked`**. Rollkomat zachowuje zablokowane sloty bez zmian i iteracyjnie losuje nowe ujęcia wyłącznie w odblokowanych miejscach przy zachowaniu `Must-include`, pozycjonowania `Start`/`End` oraz `Min Repeat Gap`.
 6. **Szybki podgląd 540p:** Rollkomat składa tymczasowy podgląd `.mp4` w rozdzielczości 540p (`ultrafast`, w `%TEMP%\Rollkomat\preview-<guid>`) z uwzględnieniem orientacji (`9:16`/`16:9`), skalowania (`Fill`/`Fit`) i wyciszonego oryginalnego audio + muzyki `.mp3`. Kliknięcie dowolnego wiersza na liście ujęć natychmiast przewija odtwarzacz do tego miejsca.
-7. **Zapis i odczyt projektu (`.rkmproj`):** Przyciski **Save Project / Load Project** zapisują cały stan projektu (listę zasobów, zablokowane ujęcia, ustawienia BPM i prompty) w osobnym pliku `.rkmproj` — całkowicie niezależnym od oryginalnych mediów i sidecarów `.rollkomat.json`.
+7. **Zapis i odczyt projektu (`.rkmproj` v2.0):** Przyciski **Save Project / Load Project** zapisują wspólnie stan Modułu 2 oraz wielościeżkowej osi czasu Modułu 3 w jednym zunifikowanym pliku `.rkmproj` v2.0 (z 100% wsteczną kompatybilnością dla starszych plików `.rkmproj` v1.0).
+8. **Przekazanie do edytora (`Send to Video Editor →`):** Tworzy czystą, **jednokierunkową kopię** wygenerowanej rolki z Modułu 2 (`V1` wideo/zdjęcia, `A1` powiązane audio klipów z poszanowaniem wyciszenia, `A2` ścieżka muzyczna `.mp3` z `Audio Start Offset`, pusta ścieżka napisów `T1` oraz siatka beatów BPM) w **Module 3: Video Editor** — bez dwukierunkowej synchronizacji i bez naruszania Modułu 2.
+
+---
+
+## 5A. Moduł 3: Wbudowany Edytor Wideo (`Module 3: Video Editor`)
+
+Moduł 3 wprowadza panoramiczny, wielościeżkowy edytor wideo bezpośrednio do Rollkomatu, budując pełną autonomię montażową bez konieczności otwierania zewnętrznych programów (wdrażany etapowo: **Etap 3A — fundament osi czasu** jest już dostępny; kolejne etapy dostarczą **3B — silnik real-time Opcja B + korekcję na żywo**, **3C — przejścia na żywo** oraz **3D — eksport `.mp4` i eksport Modułu 3 do VEGAS z napisami `.png`**).
+
+### Układ panoramiczny NLE (1920×1080)
+- **Lewy górny panel — Editor Media Bin:** Kliknij **`+ Media`** lub przeciągnij z Eksploratora Windows pliki wideo, zdjęcia (`.jpg`/`.png`/`.bmp`) i audio (`.mp3`/`.wav`). Elementy z koszyka możesz przeciągnąć myszą wprost na wybraną ścieżkę osi czasu (albo kliknąć dwukrotnie / użyć **`→ Timeline`**). Przycisk **`+ Text`** wstawia klip tekstowy (napis) w miejscu głowicy (playheada).
+- **Środkowy górny panel — Preview Monitor:** Wyświetla podgląd w proporcjach `9:16` lub `16:9` z natychmiastowym odczytem klatki wideo w pozycji playheada (read-only przez FFmpeg `pipe:1` bez tworzenia plików tymczasowych), podglądem aktywnych napisów, nawigacją co 1 klatkę (`◀ -1f`, `+1f ▶`, `⏮ 0:00`), kodem czasowym oraz szybkim wyborem jakości podglądu (`360p` / `540p` / `720p` / `1080p`).
+- **Prawy górny panel — Clip Inspector:** Pozwala edytować zaznaczony klip: czasy (`Start`, `Duration`), prędkość (`Speed 0.25x–4.0x`), głośność (`Volume`), `Mute`, `Fade In/Out`, styl **napisów (`Text / Title Overlay`)** (treść, czcionka, rozmiar, kolory hex, pogrubienie, pozycja X/Y) oraz pola korekcji kolorów/geometrii (Etap 3B) i przejść (Etap 3C), zapisywane już teraz w `.rkmproj` v2.0. Brakujące na dysku pliki są bezpiecznie oznaczane jako **`[OFFLINE]`** bez zawieszania aplikacji.
+- **Dolny panel — Interaktywna wielościeżkowa oś czasu:**
+  - **Dynamiczne ścieżki (`+ Video Track`, `+ Audio Track`, `+ Text Track`):** Nagłówek każdej ścieżki zawiera klikalne przyciski **`M`** (Mute), **`S`** (Solo), **`L`** (Lock) oraz **`×`** (Usuń ścieżkę).
+  - **Edycja myszą i skróty klawiszowe:** Przeciągaj klipy w czasie i między zgodnymi odblokowanymi ścieżkami; przeciągaj lewą/prawą krawędź klipu, aby go przyciąć (z twardym zabezpieczeniem zakresu pliku źródłowego); naciśnij **`S`** (`Split`), aby przeciąć klip pod playheadem; **`Delete`**, aby usunąć klip z osi; **`Ctrl+Z` / `Ctrl+Y`** dla cofania/ponawiania (`Undo`/`Redo`); strzałki **`Lewo / Prawo`** do przesuwania o 1 klatkę; **`Ctrl + rolka myszy`** do przybliżania/oddalania osi; **`rolka myszy`** do przewijania w poziomie.
+  - **Snap to Beats i Ripple Edit:** Gdy projekt ma siatkę beatów (przekazaną z Modułu 2), na osi rysują się półprzezroczyste linie rytmiczne ułatwiające przyciąganie cięć; tryb **Ripple Edit** automatycznie dosuwa kolejne klipy na ścieżce po usunięciu lub przycięciu prawej krawędzi.
+
+---
+
+## 5B. Zakładka `Video Editor Settings` — Przenośność (Standalone) i Profile Sprzętowe
+
+Wszystkie opcje wydajnościowe, przenośności i sprzętu dla Modułu 3 zostały zgrupowane w osobnej zakładce **`Video Editor Settings`**:
+
+- **Profile sprzętowe 1 kliknięciem:**
+  - **`⚡ RTX 3060 / High Perf`:** Ustawienia zoptymalizowane pod nowoczesne karty NVIDIA (podgląd `720p`, `Match Project FPS`, dekodowanie `CUDA / NVDEC`, akceleracja GPU Skia, bufor `1024 MB`, audio WASAPI `50 ms`, eksport `NVENC H.264`).
+  - **`🛡 Legacy GPU / GT 540M Safe`:** Bezpieczny profil z fallbackiem CPU dla starszych laptopów i kart bez NVENC / sprzętowego HEVC (podgląd `360p Draft`, limit `15 FPS`, dekoder `Software CPU Only`, raster CPU Skia, automatyczne proxy dla klipów 4K, bufor `WaveOut 150 ms`, eksport `CPU libx264`).
+- **Pełna przenośność (Standalone / Portable):**
+  - Rollkomat szuka `ffmpeg.exe`, `ffprobe.exe` oraz bibliotek `FFmpeg Shared DLLs` dla Etapu 3B (`avcodec`, `avformat`, `avutil`, `swscale`, `swresample`) najpierw lokalnie w **`<AppDir>\ffmpeg\`**, potem w ścieżce ręcznej z ustawień, następnie w `%LocalAppData%\Rollkomat\ffmpeg-shared\`, a na końcu w systemowym `PATH`.
+  - Opcja **Prefer portable `<AppDir>\cache\`** utrzymuje cache obok aplikacji, a utworzenie pustego pliku **`portable.mode`** obok `Rollkomat.App.exe` sprawia, że również `local-settings.json` zapisuje się lokalnie w `<AppDir>\data\`.
+- **Diagnostyka silnika:** Przycisk **`Check Video Engine & Portable Tools`** sprawdza aktywne binaria FFmpeg/FFprobe, obecność bibliotek Shared DLL, flagi D3D11VA/CUDA/NVENC i pozwala zastosować rekomendowany profil przyciskiem **`Apply Recommended Profile`**.
 
 ---
 

@@ -33,4 +33,14 @@ Copy this template for each defect logged:
 
 ## Logged Defects
 
-*(No defects logged yet.)*
+### [BUG-001] Saving .rkmproj v2.0 fails validation when Module 3 A1 audio clips reference source video containers (.mp4/.mov)
+- **Date/Time:** 2026-12-18 20:23
+- **Bug Title:** Saving `.rkmproj` v2.0 rejects linked `EditorClipKind.Audio` clips referencing video files (`.mp4`, `.mov`, etc.)
+- **Platform / Environment:** Windows 10/11, .NET 10 (`Rollkomat.Core`), QA Cycle 1/3 (`feature/module3-timeline-foundation`)
+- **Reproduction Steps:**
+  1. Generate a Module 2 timeline containing a video clip (`klip1.mp4`) with an audio stream.
+  2. Click `Send to Video Editor →` (`Module2ToEditorMapper.MapFromModule2`), which creates a linked `EditorClipKind.Audio` event on `A1` pointing to `klip1.mp4`.
+  3. Click `Save Project (.rkmproj)` (`ReelProjectStore.SaveAsync`).
+- **Expected Result:** `.rkmproj` v2.0 passes validation and saves atomically, allowing `EditorClipKind.Audio` timeline clips to reference audio streams inside allow-listed video containers as well as standalone `.mp3`/`.wav` files.
+- **Actual Result:** `EditorTimelineValidator.ValidateMediaPathMatchesKind` rejects the linked clip with `Editor clip #3 uses unsupported extension '.mp4' for Audio.`
+- **Status:** Verified *(Fixed in `EditorTimelineValidator.cs`, approved by `code-verificator`, and retested in QA Cycle 1/3 with 48/48 passing assertions including `.rkmproj` v2.0 round-trip and live WPF startup smoke test.)*

@@ -20,7 +20,8 @@ public sealed record LocalAiUserSettings(
     IReadOnlyList<NetworkModelProfile>? NetworkModels = null,
     string Module1NetworkProfileId = "",
     string Module2NetworkProfileId = "",
-    AppTheme SelectedTheme = AppTheme.StudioSlate)
+    AppTheme SelectedTheme = AppTheme.StudioSlate,
+    VideoEditorSettings? VideoEditorSettings = null)
 {
     /// <summary>
     /// True when a non-whitespace Bearer token is configured and should be sent as an Authorization header.
@@ -163,4 +164,10 @@ public sealed record LocalAiUserSettings(
         IReadOnlyList<ReelVarietyPreset> presets = EffectiveVarietyPresets;
         return presets.FirstOrDefault(p => p.Level == level) ?? presets[0];
     }
+
+    /// <summary>
+    /// Effective Module 3 Video Editor settings normalized with safe hardware defaults.
+    /// </summary>
+    public VideoEditorSettings EffectiveVideoEditorSettings =>
+        VideoEditorSettings.NormalizeOrDefault(VideoEditorSettings);
 }

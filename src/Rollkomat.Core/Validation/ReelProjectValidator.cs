@@ -213,6 +213,16 @@ public sealed class ReelProjectValidator
             ValidateTimelineSlots(document.TimelineSlots, requireExistingPaths: false, errors);
         }
 
+        if (document.VideoEditorTimeline is not null)
+        {
+            var editorValidator = new EditorTimelineValidator();
+            ValidationResult editorResult = editorValidator.ValidateDocument(document.VideoEditorTimeline);
+            if (!editorResult.IsValid)
+            {
+                errors.AddRange(editorResult.Errors);
+            }
+        }
+
         return errors.Count == 0 ? ValidationResult.Success() : ValidationResult.Failure(errors);
     }
 

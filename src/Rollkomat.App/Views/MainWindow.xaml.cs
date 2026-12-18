@@ -26,6 +26,10 @@ public partial class MainWindow : Window
     private bool _isUserDraggingSeekSlider;
     private bool _isMusicLoaded;
     private bool _isMusicPlaying;
+    private bool _isBorderlessFullscreen;
+    private WindowState _preFullscreenWindowState = WindowState.Maximized;
+    private WindowStyle _preFullscreenWindowStyle = WindowStyle.SingleBorderWindow;
+    private ResizeMode _preFullscreenResizeMode = ResizeMode.CanResize;
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -33,6 +37,11 @@ public partial class MainWindow : Window
         InitializeComponent();
         WindowChromeHelper.EnableDarkTitleBar(this);
         DataContext = _viewModel;
+
+        if (_viewModel.ShouldStartMaximizedWidescreen)
+        {
+            WindowState = WindowState.Maximized;
+        }
 
         // Populate masked dots if a DPAPI-protected Bearer token was already stored locally.
         string initialToken = _viewModel.GetInitialBearerToken();
@@ -119,6 +128,51 @@ public partial class MainWindow : Window
         }
 
         row.SetApiBearerToken(passwordBox.Password);
+    }
+
+    private void OnToggleFullscreenClick(object sender, RoutedEventArgs e)
+    {
+        ToggleFullscreenMode();
+    }
+
+    private void OnMainWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F11)
+        {
+            ToggleFullscreenMode();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && _isBorderlessFullscreen)
+        {
+            ToggleFullscreenMode();
+            e.Handled = true;
+        }
+    }
+
+    private void ToggleFullscreenMode()
+    {
+        if (!_isBorderlessFullscreen)
+        {
+            _preFullscreenWindowState = WindowState;
+            _preFullscreenWindowStyle = WindowStyle;
+            _preFullscreenResizeMode = ResizeMode;
+
+            // Transition via Normal before Maximized so Windows removes the taskbar overlap cleanly on 1920x1080.
+            WindowState = WindowState.Normal;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            WindowState = WindowState.Maximized;
+            _isBorderlessFullscreen = true;
+            FullscreenToggleButton.Content = "❐ Exit Fullscreen (F11)";
+        }
+        else
+        {
+            WindowStyle = _preFullscreenWindowStyle;
+            ResizeMode = _preFullscreenResizeMode;
+            WindowState = _preFullscreenWindowState;
+            _isBorderlessFullscreen = false;
+            FullscreenToggleButton.Content = "⛶ Fullscreen (F11)";
+        }
     }
 
     private void OnOpenUserGuideClick(object sender, RoutedEventArgs e)

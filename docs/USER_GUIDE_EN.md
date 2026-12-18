@@ -1,19 +1,22 @@
 # User Guide — Rollkomat
 
-**Rollkomat** is a **100% offline** Windows desktop application designed to accelerate short-form video editing ("reels") from raw HD and 4K footage and seamlessly export ready-to-finish timelines into **VEGAS Pro 19**.
+**Rollkomat** is a **100% offline-first, standalone-portable** Windows desktop application optimized for **16:9 horizontal fullscreen (1920×1080)**, designed to automate short-form video editing ("reels") from raw HD and 4K footage — offering built-in multi-track editing inside Rollkomat plus optional one-way timeline export into **VEGAS Pro 19**.
 
-> **Inviolable Safety Rule (Non-Destructive):** Rollkomat **never** modifies, overwrites, trims, renames, or deletes your original video clips, still images, or `.mp3` audio files. All source media is accessed strictly in **read-only** mode.
+> **Inviolable Safety Rule (Non-Destructive):** Rollkomat **never** modifies, overwrites, trims, renames, or deletes your original video clips, still images, or `.mp3`/`.wav` audio files. All source media is accessed strictly in **read-only** mode.
 
 ---
 
 ## 1. How Rollkomat Works (End-to-End Flow)
 
-Instead of manually watching dozens or hundreds of raw clips, logging usable moments, and cutting them to the beat by hand, Rollkomat splits the workflow into **four clear stages**:
+Instead of manually watching dozens or hundreds of raw clips, logging usable moments, and cutting them to the beat by hand, Rollkomat splits the workflow into **five clear tabs**:
 
-1. **Setup (`LM Studio Settings`)** — Connect Rollkomat to your local AI server (**LM Studio** by default) and select two models: a **Vision** model to inspect video frames and a **Text LLM** to assemble the reel timeline.
-2. **Module 1: Video Scanner (`Module 1: Video Scanner`)** — Point Rollkomat at a folder of raw clips. The app extracts a few temporary downscaled frames per clip, sends them to your local Vision model, and saves a lightweight structured description file (`<clipname>.rollkomat.json`) next to each video.
-3. **Module 2: Reel Builder (`Module 2: Reel Builder`)** — Add your scanned clips (plus optional `.jpg`/`.png`/`.bmp` still images and an `.mp3` music track). Rollkomat detects the music tempo (**BPM**), builds a beat grid, and asks your local Text LLM to plan the edit according to your prompt. You can watch a quick 540p preview, **Lock** shots you like, and **Regenerate Unlocked** slots iteratively.
-4. **Export to VEGAS Pro 19** — Export your timeline as `XML`, `VEGAS Text EDL (.txt)`, `CMX 3600 (.edl)`, or `AAF (.aaf)`, then open it in VEGAS Pro 19 for final color grading, transitions, titles, and rendering.
+1. **`AI & Model Settings`** — Choose your dark visual theme, connect Rollkomat to your local AI server (**LM Studio** by default) or optional `[Online]` models, and select your **Vision** (Module 1) and **Text LLM** (Module 2) models.
+2. **`Module 1: Video Scanner`** — Point Rollkomat at a folder of raw clips. The app extracts a few temporary downscaled frames per clip, sends them to your Vision model, and saves a lightweight structured description file (`<clipname>.rollkomat.json`) next to each video.
+3. **`Module 2: Reel Builder`** — Add scanned clips (plus optional `.jpg`/`.png`/`.bmp` still images and an `.mp3` music track). Rollkomat builds the waveform, detects **BPM**, plans a beat-aligned rough cut, lets you **Lock** approved shots and **Regenerate Unlocked** slots, and either hands off the timeline to Module 3 (**`Send to Video Editor →`**) or exports directly to **VEGAS Pro 19**.
+4. **`Module 3: Video Editor`** — Standalone multi-track non-linear editor (`T1..Tn` Text, `V1..Vn` Video/Images, `A1..An` Audio) with drag-and-drop Media Bin, playhead frame & title preview, Clip Inspector, edge trimming, `Split (S)`, `Snap to Beats`, `Ripple Edit`, and `Undo/Redo`.
+5. **`Video Editor Settings`** — Dedicated standalone/portable runtime and hardware tuning tab (1-click presets for **NVIDIA RTX 3060** vs. **Legacy / Low-End GPU Safe Mode** such as GeForce GT 540M, preview resolution/FPS, audio buffer latency, portable `<AppDir>\ffmpeg\` paths, and hardware diagnostics).
+
+> **Widescreen 16:9 Fullscreen Mode:** Press **`F11`** (or click **`⛶ Fullscreen (F11)`** in the top header; press **`Esc`** or **`F11`** to exit) at any time to work distraction-free across 1920×1080 monitors. Maximized startup can be toggled in **Video Editor Settings**.
 
 ---
 
@@ -174,7 +177,37 @@ Add files using buttons or **Windows Explorer Drag & Drop** (duplicate paths are
    - Mark any great slots as **Locked**.
    - Click **`Regenerate Unlocked`**. Rollkomat keeps locked slots immutable and iteratively regenerates only unlocked positions while respecting `Must-include`, `Start`/`End` still placements, and `Min Repeat Gap`.
 6. **Fast 540p Preview:** Renders a lightweight temporary `.mp4` preview (`ultrafast`, `%TEMP%\Rollkomat\preview-<guid>`) honoring your orientation, scaling, muted clip audio, and `.mp3` segment. Clicking any slot row immediately seeks the embedded player to that cut.
-7. **Save / Load Project (`.rkmproj`):** Saves your full workspace, locked shots, BPM settings, and prompts into a standalone `.rkmproj` file outside your source media folders.
+7. **Save / Load Project (`.rkmproj` v2.0):** Saves both your Module 2 workspace/slots and your Module 3 multi-track Video Editor timeline in a single unified `.rkmproj` v2.0 file outside your source media folders (older v1.0 `.rkmproj` files remain 100% compatible).
+8. **Send to Video Editor (`Send to Video Editor →`):** Performs a clean **one-way copy** of your Module 2 reel (`V1` video/stills, `A1` linked clip audio honoring mute state, `A2` `.mp3` soundtrack with `Audio Start Offset`, empty `T1` text track, and your BPM Beat Grid) into **Module 3: Video Editor** without linking or mutating Module 2.
+
+---
+
+## 5A. Module 3: Standalone Video Editor (`Module 3: Video Editor`)
+
+Module 3 brings a widescreen multi-track non-linear video editor directly into Rollkomat so you can refine reels without needing external editors (delivered in stages: **3A Timeline Foundation** is active now; **3B Real-Time Option B Engine + Live Adjustments**, **3C Live Transitions**, and **3D Standalone MP4 + VEGAS PNG-Title Export** follow on subsequent branches).
+
+### Widescreen NLE Workspace Layout (1920×1080)
+- **Top-Left — Editor Media Bin:** Click **`+ Media`** or drag video, still image (`.jpg`/`.png`/`.bmp`), or audio (`.mp3`/`.wav`) files from Windows Explorer. Drag items from the bin straight onto any compatible timeline track (or double-click / click **`→ Timeline`**). Click **`+ Text`** to insert a caption/title clip at the playhead.
+- **Top-Center — Preview Monitor:** Displays an aspect-locked `9:16` or `16:9` canvas with instant read-only FFmpeg playhead frame preview (`pipe:1`, zero temp files), live text overlay positioning, frame-step transport (`◀ -1f`, `+1f ▶`, `⏮ 0:00`), timecode readout, and quick **Preview Quality** selector (`360p` / `540p` / `720p` / `1080p`).
+- **Top-Right — Clip Inspector:** Edit selected clip timing (`Start`, `Duration`), `Speed (0.25x–4.0x)`, `Volume`, `Mute`, `Fade In/Out`, **Text / Title Overlay** styling (text, font, size, hex colors, bold, horizontal/vertical position), plus Stage 3B color/geometry adjustments and Stage 3C transitions (already saved in `.rkmproj` v2.0). Missing files on disk are safely badged **`[OFFLINE]`** without crashing.
+- **Bottom — Interactive Multi-Track Timeline:**
+  - **Dynamic Tracks (`+ Video Track`, `+ Audio Track`, `+ Text Track`):** Every track header includes clickable **`M`** (Mute), **`S`** (Solo), **`L`** (Lock), and **`×`** (Remove) controls.
+  - **Direct Manipulation & Shortcuts:** Drag clips horizontally or across compatible unlocked tracks; drag left/right clip edges to trim (strictly clamped within source media duration); press **`S`** (`Split`) to cut at the playhead; **`Delete`** to remove a clip; **`Ctrl+Z` / `Ctrl+Y`** for bounded Undo/Redo; **`Left / Right`** arrows to step by 1 frame; **`Ctrl + Mouse Wheel`** to zoom; **`Mouse Wheel`** to pan.
+  - **Snap to Beats & Ripple Edit:** When a Beat Grid is present (copied from Module 2), translucent beat/bar lines guide cuts cleanly; **Ripple Edit** automatically closes gaps or shifts downstream clips on the same track during deletions and right-edge trims.
+
+---
+
+## 5B. `Video Editor Settings` Tab — Standalone Portability & Hardware Profiles
+
+All Module 3 performance, standalone path, and hardware adaptation knobs are grouped in the dedicated **`Video Editor Settings`** tab:
+
+- **1-Click Hardware Profiles:**
+  - **`⚡ RTX 3060 / High Perf`:** Optimizes for modern NVIDIA GPUs (`720p` preview, `Match Project FPS`, `CUDA / NVDEC` decode, GPU Skia surface, `1024 MB` frame cache, `50 ms` WASAPI audio, `NVENC H.264` export).
+  - **`🛡 Legacy GPU / GT 540M Safe`:** Conservative CPU-safe profile for older laptops lacking NVENC/HEVC hardware decoding (`360p` Draft preview, `15 FPS` cap, `Software CPU Only` decode, `CPU Raster` compositor, `4K auto-proxy`, `WaveOut` `150 ms` latency buffer, `CPU libx264` export).
+- **Standalone Portable Operation:**
+  - Rollkomat resolves `ffmpeg.exe`, `ffprobe.exe`, and Stage 3B `FFmpeg Shared DLLs` (`avcodec`, `avformat`, `avutil`, `swscale`, `swresample`) in standalone-first order: **`<AppDir>\ffmpeg\`** → custom folder in settings → `%LocalAppData%\Rollkomat\ffmpeg-shared\` → system `PATH`.
+  - Enable **Prefer portable `<AppDir>\cache\`** to keep cache inside the application folder, and optionally create an empty **`portable.mode`** file beside `Rollkomat.App.exe` to store `local-settings.json` inside `<AppDir>\data\`.
+- **Diagnostics:** Click **`Check Video Engine & Portable Tools`** to inspect active FFmpeg/FFprobe binaries, Stage 3B Shared DLL readiness, D3D11VA/CUDA/NVENC flags, and click **`Apply Recommended Profile`** based on your current GPU.
 
 ---
 
