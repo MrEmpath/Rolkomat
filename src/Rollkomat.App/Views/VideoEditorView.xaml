@@ -489,7 +489,7 @@
                                     <TextBlock Grid.Column="2" Text="{Binding InspectorSpeed, StringFormat='{}{0:0.##}x'}" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
 
-                                <!-- Audio Properties (when applicable) -->
+                                <!-- Audio Properties (Live Volume, Fades, Curve & Beat-Preserving Crossfade) -->
                                 <StackPanel Visibility="{Binding HasSelectedAudioCapableClip, Converter={StaticResource BoolToVis}}" Margin="0,2,0,8">
                                     <Grid Margin="0,0,0,4">
                                         <Grid.ColumnDefinitions>
@@ -502,21 +502,39 @@
                                         <TextBlock Grid.Column="2" Text="{Binding InspectorVolume, StringFormat='{}{0:P0}'}" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
                                     <CheckBox Content="Mute clip audio" IsChecked="{Binding InspectorIsMuted}" Margin="0,2,0,6" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="8" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Fade In (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding InspectorFadeInText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,3" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2">
-                                            <TextBlock Text="Fade Out (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding InspectorFadeOutText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,3" />
-                                        </StackPanel>
-                                    </Grid>
+                                    <TextBlock Text="{Binding InspectorFadeInSeconds, StringFormat='Fade In: {0:0.##}s'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                    <Slider Minimum="0"
+                                            Maximum="{Binding InspectorMaxFadeSeconds, Mode=OneWay}"
+                                            TickFrequency="0.05"
+                                            Value="{Binding InspectorFadeInSeconds, Mode=TwoWay}"
+                                            Margin="0,0,0,4"
+                                            ToolTip="Click-free per-sample audio Fade In (or drag top-left clip corner on timeline)" />
+                                    <TextBlock Text="{Binding InspectorFadeOutSeconds, StringFormat='Fade Out: {0:0.##}s'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                    <Slider Minimum="0"
+                                            Maximum="{Binding InspectorMaxFadeSeconds, Mode=OneWay}"
+                                            TickFrequency="0.05"
+                                            Value="{Binding InspectorFadeOutSeconds, Mode=TwoWay}"
+                                            Margin="0,0,0,6"
+                                            ToolTip="Click-free per-sample audio Fade Out (or drag top-right clip corner on timeline)" />
+                                    <TextBlock Text="Fade Curve" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                                    <ComboBox ItemsSource="{Binding AvailableFadeCurves}"
+                                              SelectedItem="{Binding SelectedInspectorFadeCurveOption, Mode=TwoWay}"
+                                              DisplayMemberPath="DisplayName"
+                                              Padding="5,3"
+                                              Margin="0,0,0,6"
+                                              ToolTip="Gain curve shape for Fade In/Out (overlapping audio clips automatically use Equal-Power crossfade)" />
+                                    <WrapPanel Visibility="{Binding HasSelectedAudioClip, Converter={StaticResource BoolToVis}}">
+                                        <Button Content="Crossfade Cut"
+                                                Command="{Binding AudioCrossfadeClipCommand}"
+                                                Padding="8,4"
+                                                Margin="0,0,6,4"
+                                                ToolTip="Create a beat-preserving Equal-Power Audio Crossfade on adjacent cuts using source handles (zero video shift)" />
+                                        <Button Content="Crossfade Track"
+                                                Command="{Binding AudioCrossfadeTrackCommand}"
+                                                Padding="8,4"
+                                                Margin="0,0,0,4"
+                                                ToolTip="Apply handle-based Equal-Power Audio Crossfade to all abutting cuts on this audio track (1 Undo step)" />
+                                    </WrapPanel>
                                 </StackPanel>
 
                                 <!-- Text Overlay Inspector (Live SkiaSharp rendering) -->
@@ -617,18 +635,60 @@
                                     </StackPanel>
                                 </Expander>
 
-                                <!-- Transitions (Persisted in 3A, rendered live in 3C) -->
-                                <Expander Header="Transitions In / Out (Stage 3C Live)"
-                                          IsExpanded="False"
-                                          Visibility="{Binding HasSelectedVideoOrStillClip, Converter={StaticResource BoolToVis}}"
+                                <!-- Transitions In / Out (Live Stage 3C across Video, Stills, and Text tracks) -->
+                                <Expander Header="Transitions In / Out (Live)"
+                                          IsExpanded="True"
+                                          Visibility="{Binding HasSelectedTransitionCapableClip, Converter={StaticResource BoolToVis}}"
                                           Margin="0,0,0,8">
                                     <StackPanel>
                                         <TextBlock Text="Transition In" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}" SelectedItem="{Binding InspectorTransitionInKind}" Padding="5,3" Margin="0,0,0,6" />
+                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}"
+                                                  SelectedItem="{Binding InspectorTransitionInKind, Mode=TwoWay}"
+                                                  Padding="5,3"
+                                                  Margin="0,0,0,4"
+                                                  ToolTip="Beat-centered cut transition (uses handles with edge-clamp freeze) or standalone clip fade-in" />
+                                        <TextBlock Text="{Binding InspectorTransitionInDuration, StringFormat='In Duration: {0:0.##}s'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0.1"
+                                                Maximum="5.0"
+                                                TickFrequency="0.05"
+                                                IsSnapToTickEnabled="True"
+                                                IsEnabled="{Binding HasActiveTransitionIn, Mode=OneWay}"
+                                                Value="{Binding InspectorTransitionInDuration, Mode=TwoWay}"
+                                                Margin="0,0,0,8" />
+
                                         <TextBlock Text="Transition Out" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}" SelectedItem="{Binding InspectorTransitionOutKind}" Padding="5,3" Margin="0,0,0,6" />
-                                        <TextBlock Text="Transition Duration (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <TextBox Text="{Binding InspectorTransitionDurationText, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" />
+                                        <ComboBox ItemsSource="{Binding AvailableTransitionKinds}"
+                                                  SelectedItem="{Binding InspectorTransitionOutKind, Mode=TwoWay}"
+                                                  Padding="5,3"
+                                                  Margin="0,0,0,4"
+                                                  ToolTip="Exit transition (on abutting cuts, next clip's Transition In takes precedence)" />
+                                        <TextBlock Text="{Binding InspectorTransitionOutDuration, StringFormat='Out Duration: {0:0.##}s'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="0.1"
+                                                Maximum="5.0"
+                                                TickFrequency="0.05"
+                                                IsSnapToTickEnabled="True"
+                                                IsEnabled="{Binding HasActiveTransitionOut, Mode=OneWay}"
+                                                Value="{Binding InspectorTransitionOutDuration, Mode=TwoWay}"
+                                                Margin="0,0,0,8" />
+
+                                        <WrapPanel>
+                                            <Button Content="Use Default"
+                                                    Command="{Binding UseDefaultTransitionDurationCommand}"
+                                                    Padding="8,4"
+                                                    Margin="0,0,6,4"
+                                                    ToolTip="Reset transition duration to Default Transition Duration from Video Editor Settings" />
+                                            <Button Content="Apply to All Cuts"
+                                                    Command="{Binding ApplyTransitionToTrackCutsCommand}"
+                                                    Style="{StaticResource TealButtonStyle}"
+                                                    Padding="8,4"
+                                                    Margin="0,0,6,4"
+                                                    ToolTip="Apply selected transition to every adjacent cut on this track in 1 Undo step" />
+                                            <Button Content="Clear Track"
+                                                    Command="{Binding ClearTrackTransitionsCommand}"
+                                                    Padding="8,4"
+                                                    Margin="0,0,0,4"
+                                                    ToolTip="Remove all transitions on this track in 1 Undo step" />
+                                        </WrapPanel>
                                     </StackPanel>
                                 </Expander>
 
@@ -748,6 +808,7 @@
                                                             ClipSelected="OnTimelineClipSelected"
                                                             ClipMoved="OnTimelineClipMoved"
                                                             ClipTrimmed="OnTimelineClipTrimmed"
+                                                            ClipFadeChanged="OnTimelineClipFadeChanged"
                                                             ZoomChanged="OnTimelineZoomChanged"
                                                             HorizontalOffsetChanged="OnTimelineHorizontalOffsetChanged"
                                                             TrackMuteToggled="OnTimelineTrackMuteToggled"

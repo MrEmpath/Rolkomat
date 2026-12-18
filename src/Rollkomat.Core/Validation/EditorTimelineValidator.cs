@@ -340,6 +340,11 @@ public sealed partial class EditorTimelineValidator
             errors.Add($"Editor clip #{displayIndex} fade durations must be non-negative.");
         }
 
+        if (!Enum.IsDefined(clip.FadeCurve))
+        {
+            errors.Add($"Editor clip #{displayIndex} has an unsupported audio fade curve.");
+        }
+
         if (clip.Kind is EditorClipKind.Video or EditorClipKind.Audio)
         {
             if (!double.IsFinite(clip.SourceInSeconds) ||

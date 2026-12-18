@@ -5,6 +5,7 @@ using System.Windows.Media;
 using Rollkomat.App.Themes;
 using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Domain.Editor;
+using Rollkomat.Core.Editor.Engine;
 using Rollkomat.Core.Validation;
 
 namespace Rollkomat.App.Controls;
@@ -44,6 +45,25 @@ public sealed class TimelineClipTrimmedEventArgs : EventArgs
 }
 
 /// <summary>
+/// Event payload emitted while dragging or committing a VEGAS-style top-corner Fade / Transition handle.
+/// </summary>
+public sealed class TimelineClipFadeChangedEventArgs : EventArgs
+{
+    public TimelineClipFadeChangedEventArgs(string clipId, bool isLeftEdge, double newDurationSeconds, bool isLivePreview)
+    {
+        ClipId = clipId;
+        IsLeftEdge = isLeftEdge;
+        NewDurationSeconds = newDurationSeconds;
+        IsLivePreview = isLivePreview;
+    }
+
+    public string ClipId { get; }
+    public bool IsLeftEdge { get; }
+    public double NewDurationSeconds { get; }
+    public bool IsLivePreview { get; }
+}
+
+/// <summary>
 /// Event payload emitted when files or Media Bin items are dropped onto the timeline at a specific track &amp; time.
 /// </summary>
 public sealed class TimelineExternalDropEventArgs : EventArgs
@@ -63,7 +83,9 @@ public sealed class TimelineExternalDropEventArgs : EventArgs
 /// <summary>
 /// Custom hardware-accelerated WPF multi-track NLE timeline canvas for Module 3.
 /// Renders track headers (Mute/Solo/Lock/Remove), a dynamic time ruler with beat-grid snapping lines,
-/// color-coded video/image/audio/text clips with offline badges, left/right trim handles,
+/// color-coded video/image/audio/text clips with offline badges, Stage 3C audio fade curves,
+/// video/text transition wedges &amp; beat-centered ribbons, VEGAS-style overlap <c>X</c> crossfades,
+/// draggable top-corner Fade/Transition handles separate from lower-edge Trim handles,
 /// smooth drag previews, playhead scrubbing, and Ctrl+Wheel zoom.
 /// </summary>
 public sealed class MultiTrackTimelineControl : FrameworkElement
@@ -72,6 +94,8 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
     private const double RulerHeight = 28.0;
     private const double TrackSpacing = 3.0;
     private const double TrimHandleHitWidth = 9.0;
+    private const double CornerFadeHandleWidth = 13.0;
+    private const double CornerFadeHandleHeight = 14.0;
     private const double ClipVerticalInset = 4.0;
 
     private static readonly Typeface UiTypeface = new("Segoe UI");
@@ -84,7 +108,9 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         ScrubPlayhead,
         MoveClip,
         TrimLeft,
-        TrimRight
+        TrimRight,
+        FadeLeft,
+        FadeRight
     }
 
     private enum HeaderButtonKind
@@ -110,6 +136,7 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
     private double _dragPointerOffsetSeconds;
     private double _dragPreviewStartSeconds;
     private double _dragPreviewEndSeconds;
+    private double _dragPreviewFadeSeconds;
     private string? _dragPreviewTrackId;
 
     // Theme-synced frozen brushes and pens.
@@ -133,6 +160,11 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
     private Brush _lockActiveBrush = CreateBrush(Color.FromRgb(0x4C, 0x8B, 0xF5));
     private Brush _offlineBadgeBrush = CreateBrush(Color.FromRgb(0xB8, 0x45, 0x45));
     private Brush _handleGripBrush = CreateBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF));
+    private Brush _fadeShadeBrush = CreateBrush(Color.FromArgb(0x78, 0x08, 0x0A, 0x0E));
+    private Brush _transitionRibbonBrush = CreateBrush(Color.FromArgb(0x88, 0xD9, 0x9B, 0x38));
+    private Brush _audioOverlapBrush = CreateBrush(Color.FromArgb(0x66, 0x2E, 0xA0, 0x7B));
+    private Brush _transitionBadgeBgBrush = CreateBrush(Color.FromArgb(0xD8, 0x14, 0x17, 0x1D));
+    private Brush _cornerHandleBrush = CreateBrush(Color.FromArgb(0xCC, 0xF5, 0xC4, 0x51));
 
     private Pen _borderPen = CreatePen(Color.FromRgb(0x2E, 0x32, 0x3A), 1.0);
     private Pen _rulerTickPen = CreatePen(Color.FromArgb(0xA0, 0x9A, 0xA1, 0xAE), 1.0);
@@ -142,6 +174,9 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
     private Pen _clipBorderPen = CreatePen(Color.FromArgb(0xAA, 0xFF, 0xFF, 0xFF), 1.0);
     private Pen _selectedClipPen = CreatePen(Color.FromRgb(0xF5, 0xC4, 0x51), 2.2);
     private Pen _offlineClipPen = CreatePen(Color.FromRgb(0xE0, 0x52, 0x52), 2.0);
+    private Pen _fadeCurvePen = CreatePen(Color.FromArgb(0xDD, 0xF5, 0xC4, 0x51), 1.6);
+    private Pen _crossfadeLinePen = CreatePen(Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF), 1.5);
+    private Pen _transitionRibbonBorderPen = CreatePen(Color.FromArgb(0xCC, 0xF5, 0xC4, 0x51), 1.2);
 
     public static readonly DependencyProperty TimelineDocumentProperty = DependencyProperty.Register(
         nameof(TimelineDocument),
@@ -229,6 +264,7 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
     public event EventHandler<string?>? ClipSelected;
     public event EventHandler<TimelineClipMovedEventArgs>? ClipMoved;
     public event EventHandler<TimelineClipTrimmedEventArgs>? ClipTrimmed;
+    public event EventHandler<TimelineClipFadeChangedEventArgs>? ClipFadeChanged;
     public event EventHandler<double>? ZoomChanged;
     public event EventHandler<double>? HorizontalOffsetChanged;
     public event EventHandler<string>? TrackMuteToggled;
@@ -290,6 +326,10 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         _soloActiveBrush = CreateBrush(warning);
         _lockActiveBrush = CreateBrush(accent);
         _offlineBadgeBrush = CreateBrush(danger);
+        _transitionRibbonBrush = CreateBrush(Color.FromArgb(0x66, warning.R, warning.G, warning.B));
+        _audioOverlapBrush = CreateBrush(Color.FromArgb(0x55, success.R, success.G, success.B));
+        _transitionBadgeBgBrush = CreateBrush(Color.FromArgb(0xDC, bg.R, bg.G, bg.B));
+        _cornerHandleBrush = CreateBrush(Color.FromArgb(0xD8, warning.R, warning.G, warning.B));
 
         _borderPen = CreatePen(border, 1.0);
         _rulerTickPen = CreatePen(Color.FromArgb(0xA0, muted.R, muted.G, muted.B), 1.0);
@@ -299,6 +339,9 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         _clipBorderPen = CreatePen(Color.FromArgb(0x70, primary.R, primary.G, primary.B), 1.0);
         _selectedClipPen = CreatePen(warning, 2.2);
         _offlineClipPen = CreatePen(danger, 2.0);
+        _fadeCurvePen = CreatePen(Color.FromArgb(0xE8, warning.R, warning.G, warning.B), 1.6);
+        _crossfadeLinePen = CreatePen(Color.FromArgb(0xE8, primary.R, primary.G, primary.B), 1.4);
+        _transitionRibbonBorderPen = CreatePen(Color.FromArgb(0xCC, warning.R, warning.G, warning.B), 1.2);
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -377,18 +420,20 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             }
         }
 
-        // 3. Draw vertical Beat Grid lines behind clips when Snap-to-Beats is active and BPM is set.
+        // 3. Draw vertical Beat Grid lines behind clips when BPM is set.
         if (doc.BeatGrid is { BeatIntervalSeconds: > 0.05 } beatGrid)
         {
             DrawBeatGrid(dc, beatGrid, offsetSec, pps, width, height);
         }
 
-        // 4. Draw clips inside the clipped right timeline region.
+        // 4. Draw clips, fade curves, transition wedges, and crossfade overlaps inside clipped right timeline region.
         var timelineViewportClip = new RectangleGeometry(new Rect(TrackHeaderWidth, RulerHeight, trackAreaWidth, Math.Max(0.0, height - RulerHeight)));
         dc.PushClip(timelineViewportClip);
         try
         {
             DrawClips(dc, doc, offsetSec, pps, width, dpi);
+            DrawTrackTransitionAndOverlapOverlays(dc, doc, offsetSec, pps, width, dpi);
+            DrawActiveCornerFadeDragPill(dc, offsetSec, pps, width, dpi);
         }
         finally
         {
@@ -400,7 +445,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         dc.DrawLine(_borderPen, new Point(0, RulerHeight), new Point(width, RulerHeight));
         DrawTimeRuler(dc, offsetSec, pps, width, dpi);
 
-        // Top-left corner header label.
         dc.DrawRectangle(_headerBgBrush, null, new Rect(0, 0, TrackHeaderWidth, RulerHeight));
         var cornerText = new FormattedText(
             "TRACKS",
@@ -412,7 +456,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             dpi);
         dc.DrawText(cornerText, new Point(10, (RulerHeight - cornerText.Height) / 2.0));
 
-        // Left track headers with M / S / L / X toggle buttons.
         foreach (TrackLayout layout in _trackLayouts)
         {
             DrawTrackHeader(dc, layout, dpi);
@@ -439,7 +482,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             dc.DrawGeometry(_playheadBrush, null, head);
         }
 
-        // Outer border.
         dc.DrawRectangle(null, _borderPen, new Rect(0.5, 0.5, width - 1.0, height - 1.0));
     }
 
@@ -555,7 +597,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         };
         dc.DrawText(nameText, new Point(10.0, layout.Top + 4.0));
 
-        // Compact M / S / L / X buttons along bottom of track header.
         double btnSize = 18.0;
         double btnY = layout.Top + Math.Max(20.0, layout.Height - btnSize - 4.0);
         double x = 10.0;
@@ -566,7 +607,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         x += btnSize + 4.0;
         DrawHeaderMiniButton(dc, track.Id, HeaderButtonKind.Lock, "L", new Rect(x, btnY, btnSize, btnSize), track.IsLocked, _lockActiveBrush, dpi);
 
-        // Remove track button aligned to the right edge of header.
         double removeX = TrackHeaderWidth - btnSize - 8.0;
         DrawHeaderMiniButton(dc, track.Id, HeaderButtonKind.Remove, "×", new Rect(removeX, btnY, btnSize, btnSize), false, _muteActiveBrush, dpi);
     }
@@ -607,11 +647,11 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
 
         foreach (EditorClip clip in doc.Clips)
         {
-            bool isDragged = _dragClip is not null &&
-                             string.Equals(_dragClip.Id, clip.Id, StringComparison.OrdinalIgnoreCase) &&
-                             _dragMode is DragMode.MoveClip or DragMode.TrimLeft or DragMode.TrimRight;
+            bool isDraggedMoveOrTrim = _dragClip is not null &&
+                                       string.Equals(_dragClip.Id, clip.Id, StringComparison.OrdinalIgnoreCase) &&
+                                       _dragMode is DragMode.MoveClip or DragMode.TrimLeft or DragMode.TrimRight;
 
-            string effectiveTrackId = isDragged && !string.IsNullOrWhiteSpace(_dragPreviewTrackId)
+            string effectiveTrackId = isDraggedMoveOrTrim && !string.IsNullOrWhiteSpace(_dragPreviewTrackId)
                 ? _dragPreviewTrackId
                 : clip.TrackId;
 
@@ -621,8 +661,8 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
                 continue;
             }
 
-            double startSec = isDragged ? _dragPreviewStartSeconds : clip.TimelineStartSeconds;
-            double endSec = isDragged ? _dragPreviewEndSeconds : clip.TimelineEndSeconds;
+            double startSec = isDraggedMoveOrTrim ? _dragPreviewStartSeconds : clip.TimelineStartSeconds;
+            double endSec = isDraggedMoveOrTrim ? _dragPreviewEndSeconds : clip.TimelineEndSeconds;
             double x1 = TimeToX(startSec, offsetSec, pps);
             double x2 = TimeToX(endSec, offsetSec, pps);
             double clipWidth = Math.Max(6.0, x2 - x1);
@@ -663,11 +703,23 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
                 dc.DrawRoundedRectangle(_mutedClipOverlayBrush, null, bounds, 4.0, 4.0);
             }
 
-            // Left and right subtle trim handle bars on wider clips.
+            // Draw per-clip Stage 3C fade curves (Audio) or standalone transition wedges (Video/Still/Text).
+            DrawClipFadeAndTransitionWedges(dc, clip, bounds, pps, isSelected, dpi);
+
+            // Lower left & right trim grip bars (kept below top-corner fade zones for clear visual separation).
             if (bounds.Width >= 22.0)
             {
-                dc.DrawRectangle(_handleGripBrush, null, new Rect(bounds.X + 2.0, bounds.Y + 6.0, 2.0, Math.Max(4.0, bounds.Height - 12.0)));
-                dc.DrawRectangle(_handleGripBrush, null, new Rect(bounds.Right - 4.0, bounds.Y + 6.0, 2.0, Math.Max(4.0, bounds.Height - 12.0)));
+                double gripTop = bounds.Y + Math.Min(CornerFadeHandleHeight, bounds.Height * 0.35);
+                double gripHeight = Math.Max(4.0, bounds.Bottom - gripTop - 5.0);
+                dc.DrawRectangle(_handleGripBrush, null, new Rect(bounds.X + 2.0, gripTop, 2.0, gripHeight));
+                dc.DrawRectangle(_handleGripBrush, null, new Rect(bounds.Right - 4.0, gripTop, 2.0, gripHeight));
+            }
+
+            // Subtle VEGAS-style top-left / top-right draggable corner fade/transition grips on selected or wide clips.
+            if (bounds.Width >= 26.0 && !trackLayout.Value.Track.IsLocked && isSelected)
+            {
+                DrawCornerFadeGripTriangle(dc, bounds.TopLeft, isLeft: true);
+                DrawCornerFadeGripTriangle(dc, bounds.TopRight, isLeft: false);
             }
 
             if (bounds.Width >= 28.0)
@@ -687,16 +739,18 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
                     _textPrimaryBrush,
                     dpi)
                 {
-                    MaxTextWidth = Math.Max(8.0, bounds.Width - 14.0),
+                    MaxTextWidth = Math.Max(8.0, bounds.Width - 16.0),
                     MaxLineCount = 1,
                     Trimming = TextTrimming.CharacterEllipsis
                 };
-                dc.DrawText(titleFt, new Point(bounds.X + 7.0, bounds.Y + 3.0));
+                dc.DrawText(titleFt, new Point(bounds.X + 8.0, bounds.Y + 3.0));
 
                 if (bounds.Height >= 34.0 && bounds.Width >= 56.0)
                 {
                     double dur = Math.Max(0.0, endSec - startSec);
-                    string meta = $"{dur:0.##}s";
+                    string meta = clip.Kind == EditorClipKind.Audio && (clip.FadeInSeconds > 0.01 || clip.FadeOutSeconds > 0.01)
+                        ? $"{dur:0.##}s | F:{clip.FadeInSeconds:0.#}/{clip.FadeOutSeconds:0.#}s"
+                        : $"{dur:0.##}s";
                     var metaFt = new FormattedText(
                         meta,
                         CultureInfo.InvariantCulture,
@@ -707,12 +761,303 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
                         dpi)
                     {
                         MaxTextWidth = Math.Max(8.0, bounds.Width - 14.0),
-                        MaxLineCount = 1
+                        MaxLineCount = 1,
+                        Trimming = TextTrimming.CharacterEllipsis
                     };
-                    dc.DrawText(metaFt, new Point(bounds.X + 7.0, bounds.Bottom - metaFt.Height - 3.0));
+                    dc.DrawText(metaFt, new Point(bounds.X + 8.0, bounds.Bottom - metaFt.Height - 3.0));
                 }
             }
         }
+    }
+
+    private void DrawClipFadeAndTransitionWedges(
+        DrawingContext dc,
+        EditorClip clip,
+        Rect bounds,
+        double pps,
+        bool isSelected,
+        double dpi)
+    {
+        bool isFadeDragTarget = _dragClip is not null &&
+                                string.Equals(_dragClip.Id, clip.Id, StringComparison.OrdinalIgnoreCase) &&
+                                _dragMode is DragMode.FadeLeft or DragMode.FadeRight;
+
+        if (clip.Kind == EditorClipKind.Audio)
+        {
+            double fadeInSec = isFadeDragTarget && _dragMode == DragMode.FadeLeft ? _dragPreviewFadeSeconds : clip.FadeInSeconds;
+            double fadeOutSec = isFadeDragTarget && _dragMode == DragMode.FadeRight ? _dragPreviewFadeSeconds : clip.FadeOutSeconds;
+
+            if (fadeInSec > 0.01)
+            {
+                double fadePx = Math.Min(bounds.Width * 0.5, fadeInSec * pps);
+                DrawAudioFadeCurveShape(dc, bounds, fadePx, clip.FadeCurve, isFadeOut: false);
+                if (isSelected && fadePx >= 4.0)
+                {
+                    dc.DrawEllipse(_cornerHandleBrush, null, new Point(bounds.X + fadePx, bounds.Y + 2.5), 3.2, 3.2);
+                }
+            }
+
+            if (fadeOutSec > 0.01)
+            {
+                double fadePx = Math.Min(bounds.Width * 0.5, fadeOutSec * pps);
+                DrawAudioFadeCurveShape(dc, bounds, fadePx, clip.FadeCurve, isFadeOut: true);
+                if (isSelected && fadePx >= 4.0)
+                {
+                    dc.DrawEllipse(_cornerHandleBrush, null, new Point(bounds.Right - fadePx, bounds.Y + 2.5), 3.2, 3.2);
+                }
+            }
+
+            return;
+        }
+
+        // Video, StillImage, and Text transition wedges along left/right edges.
+        EditorClipTransition inTrans = clip.EffectiveTransitionIn;
+        EditorClipTransition outTrans = clip.EffectiveTransitionOut;
+
+        double inDur = isFadeDragTarget && _dragMode == DragMode.FadeLeft
+            ? _dragPreviewFadeSeconds
+            : (inTrans.Kind != EditorTransitionKind.None ? inTrans.DurationSeconds : 0.0);
+        double outDur = isFadeDragTarget && _dragMode == DragMode.FadeRight
+            ? _dragPreviewFadeSeconds
+            : (outTrans.Kind != EditorTransitionKind.None ? outTrans.DurationSeconds : 0.0);
+
+        if (inDur > 0.01)
+        {
+            double wedgePx = Math.Min(bounds.Width * 0.5, inDur * pps);
+            DrawAudioFadeCurveShape(dc, bounds, wedgePx, EditorFadeCurve.Linear, isFadeOut: false);
+            EditorTransitionKind kind = inTrans.Kind != EditorTransitionKind.None ? inTrans.Kind : EditorTransitionKind.Crossfade;
+            if (wedgePx >= 18.0)
+            {
+                DrawSmallBadge(dc, EditorTransitionResolver.GetShortBadgeLabel(kind), bounds.X + 4.0, bounds.Bottom - 16.0, dpi);
+            }
+
+            if (isSelected && wedgePx >= 4.0)
+            {
+                dc.DrawEllipse(_cornerHandleBrush, null, new Point(bounds.X + wedgePx, bounds.Y + 2.5), 3.2, 3.2);
+            }
+        }
+
+        if (outDur > 0.01)
+        {
+            double wedgePx = Math.Min(bounds.Width * 0.5, outDur * pps);
+            DrawAudioFadeCurveShape(dc, bounds, wedgePx, EditorFadeCurve.Linear, isFadeOut: true);
+            EditorTransitionKind kind = outTrans.Kind != EditorTransitionKind.None ? outTrans.Kind : EditorTransitionKind.Crossfade;
+            if (wedgePx >= 18.0)
+            {
+                DrawSmallBadge(dc, EditorTransitionResolver.GetShortBadgeLabel(kind), bounds.Right - 28.0, bounds.Bottom - 16.0, dpi);
+            }
+
+            if (isSelected && wedgePx >= 4.0)
+            {
+                dc.DrawEllipse(_cornerHandleBrush, null, new Point(bounds.Right - wedgePx, bounds.Y + 2.5), 3.2, 3.2);
+            }
+        }
+    }
+
+    private void DrawAudioFadeCurveShape(
+        DrawingContext dc,
+        Rect bounds,
+        double fadePx,
+        EditorFadeCurve curve,
+        bool isFadeOut)
+    {
+        if (fadePx <= 1.5 || bounds.Height <= 6.0)
+        {
+            return;
+        }
+
+        const int segments = 10;
+        var fillGeo = new StreamGeometry();
+        var strokeGeo = new StreamGeometry();
+
+        using (StreamGeometryContext fillCtx = fillGeo.Open())
+        using (StreamGeometryContext strokeCtx = strokeGeo.Open())
+        {
+            double startX = isFadeOut ? bounds.Right - fadePx : bounds.X;
+            Point cornerAnchor = isFadeOut ? new Point(bounds.Right, bounds.Y) : new Point(bounds.X, bounds.Y);
+
+            Point firstCurvePt = ComputeCurvePoint(bounds, startX, fadePx, 0.0, curve, isFadeOut);
+            fillCtx.BeginFigure(cornerAnchor, isFilled: true, isClosed: true);
+            fillCtx.LineTo(firstCurvePt, isStroked: false, isSmoothJoin: false);
+            strokeCtx.BeginFigure(firstCurvePt, isFilled: false, isClosed: false);
+
+            for (int i = 1; i <= segments; i++)
+            {
+                double t = i / (double)segments;
+                Point pt = ComputeCurvePoint(bounds, startX, fadePx, t, curve, isFadeOut);
+                fillCtx.LineTo(pt, isStroked: false, isSmoothJoin: true);
+                strokeCtx.LineTo(pt, isStroked: true, isSmoothJoin: true);
+            }
+        }
+
+        fillGeo.Freeze();
+        strokeGeo.Freeze();
+        dc.DrawGeometry(_fadeShadeBrush, null, fillGeo);
+        dc.DrawGeometry(null, _fadeCurvePen, strokeGeo);
+    }
+
+    private static Point ComputeCurvePoint(
+        Rect bounds,
+        double startX,
+        double fadePx,
+        double t,
+        EditorFadeCurve curve,
+        bool isFadeOut)
+    {
+        double x = startX + (t * fadePx);
+        double gain = EditorAudioEnvelopeCalculator.EvaluateFadeMultiplier(t, curve, isFadeOut);
+        double y = bounds.Bottom - (gain * bounds.Height);
+        return new Point(x, y);
+    }
+
+    private void DrawTrackTransitionAndOverlapOverlays(
+        DrawingContext dc,
+        EditorTimelineDocument doc,
+        double offsetSec,
+        double pps,
+        double width,
+        double dpi)
+    {
+        foreach (TrackLayout layout in _trackLayouts)
+        {
+            double laneTop = layout.Top + ClipVerticalInset;
+            double laneHeight = Math.Max(14.0, layout.Height - (ClipVerticalInset * 2.0));
+
+            if (layout.Track.Kind == EditorTrackKind.Audio)
+            {
+                List<EditorClip> audioClips = doc.Clips
+                    .Where(c => c.Kind == EditorClipKind.Audio &&
+                                string.Equals(c.TrackId, layout.Track.Id, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                IReadOnlyList<ResolvedAudioOverlapZone> overlaps = EditorAudioEnvelopeCalculator.ResolveAudioOverlapsOnTrack(audioClips);
+                foreach (ResolvedAudioOverlapZone zone in overlaps)
+                {
+                    double x1 = TimeToX(zone.OverlapStartSeconds, offsetSec, pps);
+                    double x2 = TimeToX(zone.OverlapEndSeconds, offsetSec, pps);
+                    if (x2 < TrackHeaderWidth || x1 > width || x2 - x1 < 2.0)
+                    {
+                        continue;
+                    }
+
+                    var rect = new Rect(x1, laneTop, x2 - x1, laneHeight);
+                    dc.DrawRectangle(_audioOverlapBrush, _transitionRibbonBorderPen, rect);
+                    DrawCrossfadeX(dc, rect);
+                    if (rect.Width >= 24.0)
+                    {
+                        DrawSmallBadge(dc, "XF", rect.X + ((rect.Width - 20.0) * 0.5), rect.Y + 3.0, dpi);
+                    }
+                }
+
+                continue;
+            }
+
+            // Video and Text tracks: draw beat-centered cut transition ribbons and VEGAS-style overlap X zones.
+            List<EditorClip> visualOrTextClips = doc.Clips
+                .Where(c => string.Equals(c.TrackId, layout.Track.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            IReadOnlyList<ResolvedPairTransition> pairs = EditorTransitionResolver.ResolvePairTransitionsOnTrack(visualOrTextClips);
+            foreach (ResolvedPairTransition pair in pairs)
+            {
+                double x1 = TimeToX(pair.WindowStartSeconds, offsetSec, pps);
+                double x2 = TimeToX(pair.WindowEndSeconds, offsetSec, pps);
+                if (x2 < TrackHeaderWidth || x1 > width || x2 - x1 < 2.0)
+                {
+                    continue;
+                }
+
+                var rect = new Rect(x1, laneTop, x2 - x1, laneHeight);
+                dc.DrawRectangle(_transitionRibbonBrush, _transitionRibbonBorderPen, rect);
+
+                if (pair.IsPhysicalOverlap)
+                {
+                    DrawCrossfadeX(dc, rect);
+                }
+                else
+                {
+                    double cutX = TimeToX(pair.CutAnchorSeconds, offsetSec, pps);
+                    dc.DrawLine(_crossfadeLinePen, new Point(cutX, rect.Top), new Point(cutX, rect.Bottom));
+                }
+
+                string badge = EditorTransitionResolver.GetShortBadgeLabel(pair.Kind);
+                if (!string.IsNullOrEmpty(badge) && rect.Width >= 20.0)
+                {
+                    string text = rect.Width >= 56.0 ? $"{badge} {pair.DurationSeconds:0.##}s" : badge;
+                    DrawSmallBadge(dc, text, rect.X + 3.0, rect.Y + ((rect.Height - 14.0) * 0.5), dpi);
+                }
+            }
+        }
+    }
+
+    private void DrawActiveCornerFadeDragPill(
+        DrawingContext dc,
+        double offsetSec,
+        double pps,
+        double width,
+        double dpi)
+    {
+        if (_dragClip is null || !_hasExceededDragThreshold || _dragMode is not (DragMode.FadeLeft or DragMode.FadeRight))
+        {
+            return;
+        }
+
+        TrackLayout? trackLayout = FindTrackLayoutById(_dragClip.TrackId);
+        if (trackLayout is null)
+        {
+            return;
+        }
+
+        double edgeSec = _dragMode == DragMode.FadeLeft
+            ? _dragClip.TimelineStartSeconds + _dragPreviewFadeSeconds
+            : _dragClip.TimelineEndSeconds - _dragPreviewFadeSeconds;
+        double x = Math.Clamp(TimeToX(edgeSec, offsetSec, pps), TrackHeaderWidth + 4.0, width - 92.0);
+        double y = Math.Max(RulerHeight + 2.0, trackLayout.Value.Top - 16.0);
+
+        string prefix = _dragClip.Kind == EditorClipKind.Audio
+            ? (_dragMode == DragMode.FadeLeft ? "Fade In" : "Fade Out")
+            : (_dragMode == DragMode.FadeLeft ? "Trans In" : "Trans Out");
+        string label = _dragPreviewFadeSeconds <= 0.02
+            ? $"{prefix}: None"
+            : $"{prefix}: {_dragPreviewFadeSeconds:0.##}s";
+
+        DrawSmallBadge(dc, label, x, y, dpi);
+    }
+
+    private void DrawCrossfadeX(DrawingContext dc, Rect rect)
+    {
+        dc.DrawLine(_crossfadeLinePen, new Point(rect.Left, rect.Bottom), new Point(rect.Right, rect.Top));
+        dc.DrawLine(_crossfadeLinePen, new Point(rect.Left, rect.Top), new Point(rect.Right, rect.Bottom));
+    }
+
+    private void DrawCornerFadeGripTriangle(DrawingContext dc, Point corner, bool isLeft)
+    {
+        const double size = 7.5;
+        var geo = new StreamGeometry();
+        using (StreamGeometryContext ctx = geo.Open())
+        {
+            ctx.BeginFigure(corner, isFilled: true, isClosed: true);
+            ctx.LineTo(new Point(isLeft ? corner.X + size : corner.X - size, corner.Y), false, false);
+            ctx.LineTo(new Point(corner.X, corner.Y + size), false, false);
+        }
+
+        geo.Freeze();
+        dc.DrawGeometry(_cornerHandleBrush, null, geo);
+    }
+
+    private void DrawSmallBadge(DrawingContext dc, string text, double x, double y, double dpi)
+    {
+        var ft = new FormattedText(
+            text,
+            CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight,
+            MonoTypeface,
+            9.2,
+            _textPrimaryBrush,
+            dpi);
+        var pill = new Rect(x, y, ft.Width + 6.0, ft.Height + 2.0);
+        dc.DrawRoundedRectangle(_transitionBadgeBgBrush, _borderPen, pill, 3.0, 3.0);
+        dc.DrawText(ft, new Point(pill.X + 3.0, pill.Y + 1.0));
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -787,7 +1132,13 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             _dragPreviewStartSeconds = clip.TimelineStartSeconds;
             _dragPreviewEndSeconds = clip.TimelineEndSeconds;
 
-            if (pt.X <= hit.Value.Bounds.X + TrimHandleHitWidth && hit.Value.Bounds.Width >= 16.0)
+            DragMode cornerHit = HitTestCornerFadeHandle(hit.Value, pt, pps);
+            if (cornerHit != DragMode.None)
+            {
+                _dragMode = cornerHit;
+                _dragPreviewFadeSeconds = GetCurrentClipEdgeFadeSeconds(clip, isLeft: cornerHit == DragMode.FadeLeft);
+            }
+            else if (pt.X <= hit.Value.Bounds.X + TrimHandleHitWidth && hit.Value.Bounds.Width >= 16.0)
             {
                 _dragMode = DragMode.TrimLeft;
             }
@@ -826,7 +1177,7 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
 
         if (_dragMode == DragMode.None)
         {
-            UpdateHoverCursor(pt);
+            UpdateHoverCursor(pt, pps);
             return;
         }
 
@@ -883,6 +1234,30 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             _dragPreviewEndSeconds = Math.Max(minEnd, pointerSec);
             InvalidateVisual();
         }
+        else if (_dragMode is DragMode.FadeLeft or DragMode.FadeRight)
+        {
+            bool isLeft = _dragMode == DragMode.FadeLeft;
+            double maxAllowed = _dragClip.Kind == EditorClipKind.Audio
+                ? Math.Max(0.0, _dragClip.DurationSeconds * 0.5)
+                : Math.Min(VideoEditorSettings.MaxTransitionDurationSeconds, _dragClip.DurationSeconds);
+
+            double rawDur = isLeft
+                ? pointerSec - _dragClip.TimelineStartSeconds
+                : _dragClip.TimelineEndSeconds - pointerSec;
+            double clampedDur = Math.Clamp(Math.Round(rawDur, 2), 0.0, maxAllowed);
+            if (clampedDur <= 0.02)
+            {
+                clampedDur = 0.0;
+            }
+
+            if (Math.Abs(clampedDur - _dragPreviewFadeSeconds) >= 0.01)
+            {
+                _dragPreviewFadeSeconds = clampedDur;
+                ClipFadeChanged?.Invoke(this, new TimelineClipFadeChangedEventArgs(_dragClip.Id, isLeft, clampedDur, isLivePreview: true));
+            }
+
+            InvalidateVisual();
+        }
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -899,6 +1274,7 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         string? targetTrackId = _dragPreviewTrackId;
         double startSec = _dragPreviewStartSeconds;
         double endSec = _dragPreviewEndSeconds;
+        double fadeSec = _dragPreviewFadeSeconds;
 
         _dragMode = DragMode.None;
         _dragClip = null;
@@ -919,6 +1295,12 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             else if (completedMode == DragMode.TrimRight)
             {
                 ClipTrimmed?.Invoke(this, new TimelineClipTrimmedEventArgs(clip.Id, endSec, isLeftEdge: false));
+            }
+            else if (completedMode is DragMode.FadeLeft or DragMode.FadeRight)
+            {
+                ClipFadeChanged?.Invoke(
+                    this,
+                    new TimelineClipFadeChangedEventArgs(clip.Id, completedMode == DragMode.FadeLeft, fadeSec, isLivePreview: false));
             }
         }
 
@@ -942,7 +1324,6 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             return;
         }
 
-        // Scroll horizontally through the timeline with standard mouse wheel.
         double pps = Math.Clamp(ZoomPixelsPerSecond, EditorTimelineValidator.MinZoomPixelsPerSecond, EditorTimelineValidator.MaxZoomPixelsPerSecond);
         double deltaSec = -(e.Delta / 120.0) * (110.0 / pps);
         double nextOffset = Math.Max(0.0, Math.Round(HorizontalOffsetSeconds + deltaSec, 2));
@@ -992,7 +1373,49 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
         }
     }
 
-    private void UpdateHoverCursor(Point pt)
+    private DragMode HitTestCornerFadeHandle(ClipLayout clipLayout, Point pt, double pps)
+    {
+        Rect bounds = clipLayout.Bounds;
+        if (bounds.Width < 26.0 || pt.Y > bounds.Y + CornerFadeHandleHeight)
+        {
+            return DragMode.None;
+        }
+
+        EditorClip clip = clipLayout.Clip;
+        double leftDur = GetCurrentClipEdgeFadeSeconds(clip, isLeft: true);
+        double rightDur = GetCurrentClipEdgeFadeSeconds(clip, isLeft: false);
+        double leftApexX = bounds.X + Math.Min(bounds.Width * 0.5, leftDur * pps);
+        double rightApexX = bounds.Right - Math.Min(bounds.Width * 0.5, rightDur * pps);
+
+        // Allow grabbing either the top-left corner or the active left fade/transition apex dot.
+        if (pt.X <= bounds.X + CornerFadeHandleWidth ||
+            (leftDur > 0.01 && Math.Abs(pt.X - leftApexX) <= 7.0))
+        {
+            return DragMode.FadeLeft;
+        }
+
+        // Allow grabbing either the top-right corner or the active right fade/transition apex dot.
+        if (pt.X >= bounds.Right - CornerFadeHandleWidth ||
+            (rightDur > 0.01 && Math.Abs(pt.X - rightApexX) <= 7.0))
+        {
+            return DragMode.FadeRight;
+        }
+
+        return DragMode.None;
+    }
+
+    private static double GetCurrentClipEdgeFadeSeconds(EditorClip clip, bool isLeft)
+    {
+        if (clip.Kind == EditorClipKind.Audio)
+        {
+            return isLeft ? clip.FadeInSeconds : clip.FadeOutSeconds;
+        }
+
+        EditorClipTransition trans = isLeft ? clip.EffectiveTransitionIn : clip.EffectiveTransitionOut;
+        return trans.Kind != EditorTransitionKind.None ? trans.DurationSeconds : 0.0;
+    }
+
+    private void UpdateHoverCursor(Point pt, double pps)
     {
         if (pt.X < TrackHeaderWidth)
         {
@@ -1013,6 +1436,12 @@ public sealed class MultiTrackTimelineControl : FrameworkElement
             if (track is { Track.IsLocked: true })
             {
                 Cursor = Cursors.No;
+                return;
+            }
+
+            if (HitTestCornerFadeHandle(hit.Value, pt, pps) != DragMode.None)
+            {
+                Cursor = Cursors.Hand;
                 return;
             }
 

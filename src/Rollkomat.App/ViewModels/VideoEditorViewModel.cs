@@ -94,8 +94,9 @@ public sealed class EditorMediaBinItemViewModel : ObservableObject
 }
 
 /// <summary>
-/// ViewModel for Module 3: Standalone Multi-Track Video Editor (Stage 3B Real-Time Option B Engine).
+/// ViewModel for Module 3: Standalone Multi-Track Video Editor (Stage 3C Live Transitions, Audio Fades &amp; WSOLA).
 /// Coordinates the multi-track timeline command engine, real-time FFmpeg.AutoGen + SkiaSharp + NAudio playback,
+/// live transitions, per-sample audio fades/crossfades, real-time stereo WSOLA time-stretch,
 /// live Inspector scrubbing with single-step Undo coalescing, Auto-Proxy / manual Generate Proxy,
 /// J/K/L transport shortcuts, and unified .rkmproj v2.0 persistence.
 /// </summary>
@@ -137,6 +138,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _newTimelineCommand;
     private readonly RelayCommand _applyInspectorChangesCommand;
     private readonly RelayCommand _resetAdjustmentsCommand;
+    private readonly RelayCommand _useDefaultTransitionDurationCommand;
+    private readonly RelayCommand _applyTransitionToTrackCutsCommand;
+    private readonly RelayCommand _clearTrackTransitionsCommand;
+    private readonly RelayCommand _audioCrossfadeClipCommand;
+    private readonly RelayCommand _audioCrossfadeTrackCommand;
     private readonly AsyncRelayCommand _saveProjectCommand;
     private readonly AsyncRelayCommand _loadProjectCommand;
 
@@ -161,7 +167,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private ImageSource? _previewFrameImage;
     private EditorPlaybackTelemetry _lastTelemetry;
     private string _previewOverlayMessage = "Timeline empty — drag media here, click '+ Text', or use 'Send to Video Editor' from Module 2.";
-    private string _statusText = "Module 3 Video Editor (Stage 3B Real-Time): Press Space to Play/Pause, J/K/L to shuttle, S to split, Ctrl+Z to undo.";
+    private string _statusText = "Module 3 Video Editor (Stage 3C): Drag top clip corners for Fades/Transitions, Space to Play/Pause, J/K/L to shuttle, S to split, Ctrl+Z to undo.";
 
     // Inspector bound fields for selected clip.
     private string _inspectorClipName = string.Empty;
@@ -174,8 +180,9 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private double _inspectorSpeed = 1.0;
     private double _inspectorVolume = 1.0;
     private bool _inspectorIsMuted;
-    private string _inspectorFadeInText = "0";
-    private string _inspectorFadeOutText = "0";
+    private double _inspectorFadeInSeconds;
+    private double _inspectorFadeOutSeconds;
+    private EditorFadeCurve _inspectorFadeCurve = EditorFadeCurve.SmoothSCurve;
     private string _inspectorTextContent = string.Empty;
     private string _inspectorTextFontFamily = "Segoe UI";
     private string _inspectorTextFontSizeText = "56";
@@ -198,8 +205,9 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     private double _inspectorRotation;
     private double _inspectorOpacity = 1.0;
     private EditorTransitionKind _inspectorTransitionInKind = EditorTransitionKind.None;
+    private double _inspectorTransitionInDuration = 0.4;
     private EditorTransitionKind _inspectorTransitionOutKind = EditorTransitionKind.None;
-    private string _inspectorTransitionDurationText = "0.4";
+    private double _inspectorTransitionOutDuration = 0.4;
 
     public VideoEditorViewModel(
         IEditorFramePreviewService previewService,
@@ -253,6 +261,12 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             new(EditorPreviewQuality.Full1080p, "1080p Full")
         ];
         AvailableTransitionKinds = Enum.GetValues<EditorTransitionKind>();
+        AvailableFadeCurves =
+        [
+            new(EditorFadeCurve.SmoothSCurve, "Smooth S-Curve (Cosine)"),
+            new(EditorFadeCurve.EqualPower, "Equal-Power (Constant Volume)"),
+            new(EditorFadeCurve.Linear, "Linear Ramp")
+        ];
 
         _addVideoTrackCommand = new RelayCommand(() => ExecuteTrackCommand(_engine.AddTrack(EditorTrackKind.Video)));
         _addAudioTrackCommand = new RelayCommand(() => ExecuteTrackCommand(_engine.AddTrack(EditorTrackKind.Audio)));
@@ -289,6 +303,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _newTimelineCommand = new RelayCommand(ResetToNewTimeline);
         _applyInspectorChangesCommand = new RelayCommand(ApplyInspectorChanges, canExecute: () => HasSelectedClip);
         _resetAdjustmentsCommand = new RelayCommand(ResetSelectedClipAdjustments, canExecute: () => HasSelectedVideoOrStillClip);
+        _useDefaultTransitionDurationCommand = new RelayCommand(UseDefaultTransitionDuration, canExecute: () => HasSelectedTransitionCapableClip);
+        _applyTransitionToTrackCutsCommand = new RelayCommand(ApplyTransitionToTrackCuts, canExecute: () => HasSelectedTransitionCapableClip);
+        _clearTrackTransitionsCommand = new RelayCommand(ClearTrackTransitions, canExecute: () => HasSelectedTransitionCapableClip);
+        _audioCrossfadeClipCommand = new RelayCommand(() => ApplyAudioCrossfade(allTrackCuts: false), canExecute: () => HasSelectedAudioClip);
+        _audioCrossfadeTrackCommand = new RelayCommand(() => ApplyAudioCrossfade(allTrackCuts: true), canExecute: () => HasSelectedAudioClip);
         _saveProjectCommand = new AsyncRelayCommand(_saveUnifiedProjectAsync, canExecute: () => !IsBusyImporting);
         _loadProjectCommand = new AsyncRelayCommand(_loadUnifiedProjectAsync, canExecute: () => !IsBusyImporting);
     }
@@ -306,6 +325,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public IReadOnlyList<FrameScalingMode> AvailableScalingModes { get; }
     public IReadOnlyList<EditorSettingOption<EditorPreviewQuality>> AvailablePreviewQualities { get; }
     public IReadOnlyList<EditorTransitionKind> AvailableTransitionKinds { get; }
+    public IReadOnlyList<EditorSettingOption<EditorFadeCurve>> AvailableFadeCurves { get; }
 
     public bool HasAnyClips => _timelineDocument.Clips.Count > 0;
 
@@ -491,7 +511,12 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public bool HasSelectedClip => GetSelectedClip() is not null;
     public bool HasSelectedTextClip => GetSelectedClip()?.Kind == EditorClipKind.Text;
     public bool HasSelectedVideoOrStillClip => GetSelectedClip()?.Kind is EditorClipKind.Video or EditorClipKind.StillImage;
+    public bool HasSelectedTransitionCapableClip => GetSelectedClip()?.Kind is EditorClipKind.Video or EditorClipKind.StillImage or EditorClipKind.Text;
     public bool HasSelectedAudioCapableClip => GetSelectedClip() is { } c && (c.Kind == EditorClipKind.Audio || c.HasAudioStream);
+    public bool HasSelectedAudioClip => GetSelectedClip()?.Kind == EditorClipKind.Audio;
+    public double InspectorMaxFadeSeconds => GetSelectedClip() is { } c ? Math.Max(0.1, Math.Round(c.DurationSeconds * 0.5, 2)) : 5.0;
+    public bool HasActiveTransitionIn => _inspectorTransitionInKind != EditorTransitionKind.None;
+    public bool HasActiveTransitionOut => _inspectorTransitionOutKind != EditorTransitionKind.None;
 
     public EditorMediaBinItemViewModel? SelectedMediaBinItem
     {
@@ -605,11 +630,104 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public string InspectorStartText { get => _inspectorStartText; set => SetProperty(ref _inspectorStartText, value); }
     public string InspectorDurationText { get => _inspectorDurationText; set => SetProperty(ref _inspectorDurationText, value); }
     public string InspectorSourceRangeText { get => _inspectorSourceRangeText; private set => SetProperty(ref _inspectorSourceRangeText, value); }
-    public string InspectorFadeInText { get => _inspectorFadeInText; set => SetProperty(ref _inspectorFadeInText, value); }
-    public string InspectorFadeOutText { get => _inspectorFadeOutText; set => SetProperty(ref _inspectorFadeOutText, value); }
-    public EditorTransitionKind InspectorTransitionInKind { get => _inspectorTransitionInKind; set => SetProperty(ref _inspectorTransitionInKind, value); }
-    public EditorTransitionKind InspectorTransitionOutKind { get => _inspectorTransitionOutKind; set => SetProperty(ref _inspectorTransitionOutKind, value); }
-    public string InspectorTransitionDurationText { get => _inspectorTransitionDurationText; set => SetProperty(ref _inspectorTransitionDurationText, value); }
+    public double InspectorFadeInSeconds
+    {
+        get => _inspectorFadeInSeconds;
+        set { if (SetProperty(ref _inspectorFadeInSeconds, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: true); }
+    }
+
+    public double InspectorFadeOutSeconds
+    {
+        get => _inspectorFadeOutSeconds;
+        set { if (SetProperty(ref _inspectorFadeOutSeconds, value)) ApplyLiveInspectorUpdate(refreshTimelineUi: true); }
+    }
+
+    public EditorSettingOption<EditorFadeCurve> SelectedInspectorFadeCurveOption
+    {
+        get => AvailableFadeCurves.FirstOrDefault(c => c.Value == _inspectorFadeCurve) ?? AvailableFadeCurves[0];
+        set
+        {
+            if (value is not null && SetProperty(ref _inspectorFadeCurve, value.Value))
+            {
+                OnPropertyChanged();
+                if (!_isLoadingInspector)
+                {
+                    ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+                    CommitInspectorLiveGesture($"Set audio fade curve to {value.DisplayName}.");
+                }
+            }
+        }
+    }
+
+    public EditorTransitionKind InspectorTransitionInKind
+    {
+        get => _inspectorTransitionInKind;
+        set
+        {
+            if (SetProperty(ref _inspectorTransitionInKind, value))
+            {
+                OnPropertyChanged(nameof(HasActiveTransitionIn));
+                if (!_isLoadingInspector)
+                {
+                    if (value != EditorTransitionKind.None && _inspectorTransitionInDuration <= 0.05)
+                    {
+                        _inspectorTransitionInDuration = _getEditorSettings().DefaultTransitionDurationSeconds;
+                        OnPropertyChanged(nameof(InspectorTransitionInDuration));
+                    }
+
+                    ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+                    CommitInspectorLiveGesture($"Set Transition In to {value}.");
+                }
+            }
+        }
+    }
+
+    public double InspectorTransitionInDuration
+    {
+        get => _inspectorTransitionInDuration;
+        set
+        {
+            if (SetProperty(ref _inspectorTransitionInDuration, value) && !_isLoadingInspector)
+            {
+                ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+            }
+        }
+    }
+
+    public EditorTransitionKind InspectorTransitionOutKind
+    {
+        get => _inspectorTransitionOutKind;
+        set
+        {
+            if (SetProperty(ref _inspectorTransitionOutKind, value))
+            {
+                OnPropertyChanged(nameof(HasActiveTransitionOut));
+                if (!_isLoadingInspector)
+                {
+                    if (value != EditorTransitionKind.None && _inspectorTransitionOutDuration <= 0.05)
+                    {
+                        _inspectorTransitionOutDuration = _getEditorSettings().DefaultTransitionDurationSeconds;
+                        OnPropertyChanged(nameof(InspectorTransitionOutDuration));
+                    }
+
+                    ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+                    CommitInspectorLiveGesture($"Set Transition Out to {value}.");
+                }
+            }
+        }
+    }
+
+    public double InspectorTransitionOutDuration
+    {
+        get => _inspectorTransitionOutDuration;
+        set
+        {
+            if (SetProperty(ref _inspectorTransitionOutDuration, value) && !_isLoadingInspector)
+            {
+                ApplyLiveInspectorUpdate(refreshTimelineUi: true);
+            }
+        }
+    }
 
     public double InspectorSpeed
     {
@@ -794,6 +912,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
     public ICommand NewTimelineCommand => _newTimelineCommand;
     public ICommand ApplyInspectorChangesCommand => _applyInspectorChangesCommand;
     public ICommand ResetAdjustmentsCommand => _resetAdjustmentsCommand;
+    public ICommand UseDefaultTransitionDurationCommand => _useDefaultTransitionDurationCommand;
+    public ICommand ApplyTransitionToTrackCutsCommand => _applyTransitionToTrackCutsCommand;
+    public ICommand ClearTrackTransitionsCommand => _clearTrackTransitionsCommand;
+    public ICommand AudioCrossfadeClipCommand => _audioCrossfadeClipCommand;
+    public ICommand AudioCrossfadeTrackCommand => _audioCrossfadeTrackCommand;
     public ICommand SaveProjectCommand => _saveProjectCommand;
     public ICommand LoadProjectCommand => _loadProjectCommand;
 
@@ -821,7 +944,7 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         EditorCommandResult result = _engine.CommitLiveClipEdit(summaryMessage);
         if (result.Succeeded)
         {
-            SyncFromEngine(refreshPreview: false);
+            SyncFromEngine(refreshPreview: !IsPlaying);
             StatusText = result.Message;
         }
     }
@@ -1174,6 +1297,46 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         SyncFromEngine(refreshPreview: result.Succeeded);
     }
 
+    public void HandleClipFadeChanged(TimelineClipFadeChangedEventArgs e)
+    {
+        if (e.IsLivePreview)
+        {
+            _engine.BeginLiveClipEdit();
+            EditorCommandResult liveRes = _engine.SetClipCornerFadeDuration(e.ClipId, e.IsLeftEdge, e.NewDurationSeconds, livePreview: true);
+            if (!liveRes.Succeeded)
+            {
+                return;
+            }
+
+            TimelineDocument = _engine.CurrentDocument;
+            _playbackEngine.UpdateDocument(_engine.CurrentDocument);
+            if (string.Equals(_selectedClipId, e.ClipId, StringComparison.OrdinalIgnoreCase))
+            {
+                LoadSelectedClipIntoInspector();
+            }
+
+            if (!IsPlaying)
+            {
+                RequestPreviewFrameRefresh(highQuality: false);
+            }
+
+            return;
+        }
+
+        _engine.BeginLiveClipEdit();
+        _engine.SetClipCornerFadeDuration(e.ClipId, e.IsLeftEdge, e.NewDurationSeconds, livePreview: true);
+        string label = e.NewDurationSeconds <= 0.02
+            ? $"Cleared {(e.IsLeftEdge ? "In" : "Out")} fade/transition."
+            : $"Set {(e.IsLeftEdge ? "In" : "Out")} fade/transition to {e.NewDurationSeconds:0.##}s.";
+        EditorCommandResult committed = _engine.CommitLiveClipEdit(label);
+        if (committed.Succeeded)
+        {
+            StatusText = committed.Message;
+        }
+
+        SyncFromEngine(refreshPreview: true);
+    }
+
     public void HandleTrackMuteToggle(string trackId) => ExecuteTrackCommand(_engine.ToggleTrackMute(trackId));
     public void HandleTrackSoloToggle(string trackId) => ExecuteTrackCommand(_engine.ToggleTrackSolo(trackId));
     public void HandleTrackLockToggle(string trackId) => ExecuteTrackCommand(_engine.ToggleTrackLock(trackId));
@@ -1473,30 +1636,14 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             return;
         }
 
-        double fadeIn = TryParseDecimal(InspectorFadeInText, out double fi) && fi >= 0.0 ? fi : 0.0;
-        double fadeOut = TryParseDecimal(InspectorFadeOutText, out double fo) && fo >= 0.0 ? fo : 0.0;
-        double transDur = TryParseDecimal(InspectorTransitionDurationText, out double td) && td >= 0.0 ? Math.Clamp(td, 0.0, 5.0) : 0.4;
-
         EditorCommandResult result = _engine.UpdateClipProperties(_selectedClipId, clip =>
         {
             EditorClip liveUpdated = BuildUpdatedClipFromLiveInspector(clip);
-            EditorClipTransition? nextTransIn = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage
-                ? new EditorClipTransition(InspectorTransitionInKind, transDur)
-                : clip.TransitionIn;
-
-            EditorClipTransition? nextTransOut = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage
-                ? new EditorClipTransition(InspectorTransitionOutKind, transDur)
-                : clip.TransitionOut;
-
             return liveUpdated with
             {
                 DisplayName = string.IsNullOrWhiteSpace(InspectorClipName) ? clip.DisplayName : InspectorClipName.Trim(),
                 TimelineStartSeconds = startSec,
-                DurationSeconds = durSec,
-                FadeInSeconds = fadeIn,
-                FadeOutSeconds = fadeOut,
-                TransitionIn = nextTransIn,
-                TransitionOut = nextTransOut
+                DurationSeconds = durSec
             };
         });
 
@@ -1551,14 +1698,119 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
                 Opacity: Math.Clamp(InspectorOpacity, 0.0, 1.0))
             : clip.Adjustments;
 
+        EditorClipTransition? nextTransIn = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage or EditorClipKind.Text
+            ? (InspectorTransitionInKind == EditorTransitionKind.None
+                ? null
+                : new EditorClipTransition(
+                    InspectorTransitionInKind,
+                    Math.Clamp(Math.Round(InspectorTransitionInDuration, 2), VideoEditorSettings.MinTransitionDurationSeconds, VideoEditorSettings.MaxTransitionDurationSeconds)))
+            : clip.TransitionIn;
+
+        EditorClipTransition? nextTransOut = clip.Kind is EditorClipKind.Video or EditorClipKind.StillImage or EditorClipKind.Text
+            ? (InspectorTransitionOutKind == EditorTransitionKind.None
+                ? null
+                : new EditorClipTransition(
+                    InspectorTransitionOutKind,
+                    Math.Clamp(Math.Round(InspectorTransitionOutDuration, 2), VideoEditorSettings.MinTransitionDurationSeconds, VideoEditorSettings.MaxTransitionDurationSeconds)))
+            : clip.TransitionOut;
+
         return clip with
         {
             Speed = InspectorSpeed,
             Volume = InspectorVolume,
             IsMuted = InspectorIsMuted,
+            FadeInSeconds = Math.Max(0.0, Math.Round(InspectorFadeInSeconds, 2)),
+            FadeOutSeconds = Math.Max(0.0, Math.Round(InspectorFadeOutSeconds, 2)),
+            FadeCurve = _inspectorFadeCurve,
+            TransitionIn = nextTransIn,
+            TransitionOut = nextTransOut,
             TextOverlay = nextText,
             Adjustments = nextAdj
         };
+    }
+
+    private void UseDefaultTransitionDuration()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedClipId))
+        {
+            return;
+        }
+
+        double defaultDur = _getEditorSettings().DefaultTransitionDurationSeconds;
+        EditorCommandResult result = _engine.UpdateClipProperties(_selectedClipId, clip =>
+        {
+            EditorClipTransition? nextIn = clip.EffectiveTransitionIn.Kind != EditorTransitionKind.None
+                ? clip.EffectiveTransitionIn with { DurationSeconds = defaultDur }
+                : clip.TransitionIn;
+            EditorClipTransition? nextOut = clip.EffectiveTransitionOut.Kind != EditorTransitionKind.None
+                ? clip.EffectiveTransitionOut with { DurationSeconds = defaultDur }
+                : clip.TransitionOut;
+            return clip with { TransitionIn = nextIn, TransitionOut = nextOut };
+        });
+
+        _inspectorTransitionInDuration = defaultDur;
+        _inspectorTransitionOutDuration = defaultDur;
+        OnPropertyChanged(nameof(InspectorTransitionInDuration));
+        OnPropertyChanged(nameof(InspectorTransitionOutDuration));
+        StatusText = result.Succeeded
+            ? $"Applied default transition duration ({defaultDur:0.##}s)."
+            : $"Default transition duration ready ({defaultDur:0.##}s).";
+        SyncFromEngine(refreshPreview: result.Succeeded);
+    }
+
+    private void ApplyTransitionToTrackCuts()
+    {
+        EditorClip? clip = GetSelectedClip();
+        if (clip is null)
+        {
+            return;
+        }
+
+        EditorTransitionKind kind = InspectorTransitionInKind != EditorTransitionKind.None
+            ? InspectorTransitionInKind
+            : (InspectorTransitionOutKind != EditorTransitionKind.None
+                ? InspectorTransitionOutKind
+                : EditorTransitionKind.Crossfade);
+
+        double duration = InspectorTransitionInKind != EditorTransitionKind.None
+            ? InspectorTransitionInDuration
+            : (InspectorTransitionOutKind != EditorTransitionKind.None
+                ? InspectorTransitionOutDuration
+                : _getEditorSettings().DefaultTransitionDurationSeconds);
+
+        EditorCommandResult result = _engine.ApplyTransitionToTrackCuts(clip.TrackId, kind, duration);
+        StatusText = result.Message;
+        SyncFromEngine(refreshPreview: result.Succeeded);
+    }
+
+    private void ClearTrackTransitions()
+    {
+        EditorClip? clip = GetSelectedClip();
+        if (clip is null)
+        {
+            return;
+        }
+
+        EditorCommandResult result = _engine.ClearTrackTransitions(clip.TrackId);
+        StatusText = result.Message;
+        SyncFromEngine(refreshPreview: result.Succeeded);
+    }
+
+    private void ApplyAudioCrossfade(bool allTrackCuts)
+    {
+        EditorClip? clip = GetSelectedClip();
+        if (clip is null || clip.Kind != EditorClipKind.Audio)
+        {
+            return;
+        }
+
+        double defaultDur = _getEditorSettings().DefaultTransitionDurationSeconds;
+        EditorCommandResult result = _engine.ApplyAudioCrossfadeOnTrack(
+            clip.TrackId,
+            defaultDur,
+            targetClipId: allTrackCuts ? null : clip.Id);
+        StatusText = result.Message;
+        SyncFromEngine(refreshPreview: false);
     }
 
     private void ResetSelectedClipAdjustments()
@@ -1673,7 +1925,10 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(HasSelectedClip));
             OnPropertyChanged(nameof(HasSelectedTextClip));
             OnPropertyChanged(nameof(HasSelectedVideoOrStillClip));
+            OnPropertyChanged(nameof(HasSelectedTransitionCapableClip));
             OnPropertyChanged(nameof(HasSelectedAudioCapableClip));
+            OnPropertyChanged(nameof(HasSelectedAudioClip));
+            OnPropertyChanged(nameof(InspectorMaxFadeSeconds));
 
             if (clip is null)
             {
@@ -1701,8 +1956,10 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             InspectorSpeed = clip.Speed;
             InspectorVolume = clip.Volume;
             InspectorIsMuted = clip.IsMuted;
-            InspectorFadeInText = clip.FadeInSeconds.ToString("0.##", CultureInfo.InvariantCulture);
-            InspectorFadeOutText = clip.FadeOutSeconds.ToString("0.##", CultureInfo.InvariantCulture);
+            InspectorFadeInSeconds = clip.FadeInSeconds;
+            InspectorFadeOutSeconds = clip.FadeOutSeconds;
+            _inspectorFadeCurve = Enum.IsDefined(clip.FadeCurve) ? clip.FadeCurve : EditorFadeCurve.SmoothSCurve;
+            OnPropertyChanged(nameof(SelectedInspectorFadeCurveOption));
 
             EditorTextOverlay text = clip.EffectiveTextOverlay;
             InspectorTextContent = text.Text;
@@ -1729,14 +1986,17 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             InspectorRotation = adj.RotationDegrees;
             InspectorOpacity = adj.Opacity;
 
+            double defaultTransDur = _getEditorSettings().DefaultTransitionDurationSeconds;
             InspectorTransitionInKind = clip.EffectiveTransitionIn.Kind;
-            InspectorTransitionOutKind = clip.EffectiveTransitionOut.Kind;
-            double activeTransDur = clip.EffectiveTransitionIn.Kind != EditorTransitionKind.None
+            InspectorTransitionInDuration = clip.EffectiveTransitionIn.Kind != EditorTransitionKind.None
                 ? clip.EffectiveTransitionIn.DurationSeconds
-                : (clip.EffectiveTransitionOut.Kind != EditorTransitionKind.None
-                    ? clip.EffectiveTransitionOut.DurationSeconds
-                    : _getEditorSettings().DefaultTransitionDurationSeconds);
-            InspectorTransitionDurationText = activeTransDur.ToString("0.##", CultureInfo.InvariantCulture);
+                : defaultTransDur;
+            InspectorTransitionOutKind = clip.EffectiveTransitionOut.Kind;
+            InspectorTransitionOutDuration = clip.EffectiveTransitionOut.Kind != EditorTransitionKind.None
+                ? clip.EffectiveTransitionOut.DurationSeconds
+                : defaultTransDur;
+            OnPropertyChanged(nameof(HasActiveTransitionIn));
+            OnPropertyChanged(nameof(HasActiveTransitionOut));
         }
         finally
         {
@@ -1759,6 +2019,9 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
             InspectorSourceRangeText = clip.Kind is EditorClipKind.Video or EditorClipKind.Audio
                 ? $"Source In: {clip.SourceInSeconds:0.##}s  |  Out: {clip.SourceOutSeconds:0.##}s  |  Total: {clip.SourceTotalDurationSeconds:0.##}s"
                 : $"Unbounded duration ({clip.Kind})";
+            OnPropertyChanged(nameof(InspectorMaxFadeSeconds));
+            InspectorFadeInSeconds = clip.FadeInSeconds;
+            InspectorFadeOutSeconds = clip.FadeOutSeconds;
         }
         finally
         {
@@ -1910,6 +2173,11 @@ public sealed class VideoEditorViewModel : ObservableObject, IDisposable
         _shuttleForwardCommand.RaiseCanExecuteChanged();
         _applyInspectorChangesCommand.RaiseCanExecuteChanged();
         _resetAdjustmentsCommand.RaiseCanExecuteChanged();
+        _useDefaultTransitionDurationCommand.RaiseCanExecuteChanged();
+        _applyTransitionToTrackCutsCommand.RaiseCanExecuteChanged();
+        _clearTrackTransitionsCommand.RaiseCanExecuteChanged();
+        _audioCrossfadeClipCommand.RaiseCanExecuteChanged();
+        _audioCrossfadeTrackCommand.RaiseCanExecuteChanged();
         _saveProjectCommand.RaiseCanExecuteChanged();
         _loadProjectCommand.RaiseCanExecuteChanged();
     }

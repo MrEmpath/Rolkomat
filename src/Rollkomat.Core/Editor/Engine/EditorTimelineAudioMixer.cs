@@ -6,15 +6,19 @@ namespace Rollkomat.Core.Editor.Engine;
 /// <summary>
 /// Pure <c>Rollkomat.Core</c> real-time multi-track stereo float32 PCM audio mixer and Audio Master Clock.
 /// Mixes all audible clips on <c>A1..An</c> honoring track <c>Mute</c>/<c>Solo</c>, clip <c>Mute</c>/<c>Volume</c>,
-/// <see cref="EditorSpeedAudioPolicy"/>, and shuttle playback rate while advancing a sample-accurate master clock.
+/// per-sample Stage 3C <c>Fade In/Out</c> curves (<see cref="EditorFadeCurve"/>), automatic Equal-Power
+/// <c>Audio Crossfade</c> on overlapping same-track clips, and pure C# stereo-coherent WSOLA pitch-preserving
+/// time-stretch (<c>0.25x–4.0x</c>) when <see cref="EditorSpeedAudioPolicy.PitchPreservedTimeStretch"/> is active.
 /// </summary>
 public sealed class EditorTimelineAudioMixer : IDisposable
 {
     public const int Channels = 2;
     private const int MaxOpenAudioReaders = 8;
+    private const double WsolaSeekDiscontinuitySeconds = 0.085;
 
     private readonly object _syncLock = new();
     private readonly Dictionary<string, FfmpegNativeAudioTrackReader> _readersByClipId = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, StereoWsolaTimeStretcher> _stretchersByClipId = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _readerLruOrder = new();
 
     private EditorTimelineDocument _document = EditorTimelineDocument.CreateStarter();
@@ -25,6 +29,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
     private bool _isLooping;
     private bool _hasReachedEnd;
     private float[] _scratchBuffer = new float[8192];
+    private float[] _wsolaOutBuffer = new float[8192];
     private bool _disposed;
 
     public int SampleRate
@@ -89,7 +94,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
     }
 
     /// <summary>
-    /// Updates the timeline document snapshot live (for example, while dragging Volume or toggling Mute/Solo).
+    /// Updates the timeline document snapshot live (for example, while dragging Volume, Fade, or Speed).
     /// </summary>
     public void UpdateDocument(EditorTimelineDocument document)
     {
@@ -114,7 +119,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
     }
 
     /// <summary>
-    /// Moves the Audio Master Clock to <paramref name="timelineSeconds"/>.
+    /// Moves the Audio Master Clock to <paramref name="timelineSeconds"/> and resets WSOLA stretchers.
     /// </summary>
     public void Seek(double timelineSeconds)
     {
@@ -122,6 +127,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
         {
             _currentTimelineSeconds = double.IsFinite(timelineSeconds) ? Math.Max(0.0, timelineSeconds) : 0.0;
             _hasReachedEnd = false;
+            ResetStretchersLocked();
         }
     }
 
@@ -177,6 +183,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
                 if (_isLooping)
                 {
                     _currentTimelineSeconds = 0.0;
+                    ResetStretchersLocked();
                 }
                 else
                 {
@@ -195,18 +202,33 @@ public sealed class EditorTimelineAudioMixer : IDisposable
                     windowStart,
                     windowEnd);
 
-                foreach (EditorClip clip in audibleClips)
+                if (audibleClips.Count > 0)
                 {
-                    MixSingleClipLocked(clip, buffer, offset, frameCount, windowStart, _playbackRate);
-                }
-
-                // Soft-clamp final mixed output so overlapping audio tracks never clip harshly.
-                for (int i = 0; i < frameCount * Channels; i++)
-                {
-                    float sample = buffer[offset + i];
-                    if (sample > 1.0f || sample < -1.0f)
+                    // Group all same-track audio clips once per block so auto-crossfade overlap detection is O(1) lookup.
+                    var trackClipsCache = new Dictionary<string, List<EditorClip>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (EditorClip clip in audibleClips)
                     {
-                        buffer[offset + i] = MathF.Tanh(sample);
+                        if (!trackClipsCache.TryGetValue(clip.TrackId, out List<EditorClip>? trackSiblings))
+                        {
+                            trackSiblings = _document.Clips
+                                .Where(c => c.Kind == EditorClipKind.Audio &&
+                                            string.Equals(c.TrackId, clip.TrackId, StringComparison.OrdinalIgnoreCase))
+                                .ToList();
+                            trackClipsCache[clip.TrackId] = trackSiblings;
+                        }
+
+                        ResolvedAudioClipEnvelope envelope = EditorAudioEnvelopeCalculator.ResolveClipEnvelope(clip, trackSiblings);
+                        MixSingleClipLocked(clip, envelope, buffer, offset, frameCount, windowStart, _playbackRate);
+                    }
+
+                    // Soft-clamp final mixed output so overlapping audio tracks never clip harshly.
+                    for (int i = 0; i < frameCount * Channels; i++)
+                    {
+                        float sample = buffer[offset + i];
+                        if (sample > 1.0f || sample < -1.0f)
+                        {
+                            buffer[offset + i] = MathF.Tanh(sample);
+                        }
                     }
                 }
             }
@@ -217,6 +239,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
                 if (_isLooping)
                 {
                     _currentTimelineSeconds %= totalDuration;
+                    ResetStretchersLocked();
                 }
                 else
                 {
@@ -230,8 +253,62 @@ public sealed class EditorTimelineAudioMixer : IDisposable
     }
 
     /// <summary>
-    /// Pure helper applying linear speed resampling when <paramref name="effectiveRate"/> differs from 1.0x
-    /// (Stage 3B simplified speed audio; full pitch-preserving WSOLA/atempo is tracked for Stage 3C).
+    /// Accumulates stereo float32 PCM frames into <paramref name="destinationStereo"/> with exact
+    /// per-sample Stage 3C fade/crossfade envelope evaluation (zero clicks/zipper noise).
+    /// </summary>
+    public static void MixEnvelopedStereo(
+        float[] sourceStereo,
+        int sourceFrameCount,
+        float[] destinationStereo,
+        int destinationStartSampleOffset,
+        int destinationFrameCount,
+        EditorClip clip,
+        ResolvedAudioClipEnvelope envelope,
+        double overlapStartTimelineSeconds,
+        int sampleRate,
+        double transportRate)
+    {
+        if (sourceFrameCount <= 0 || destinationFrameCount <= 0 || envelope.BaseVolume <= 0.0001)
+        {
+            return;
+        }
+
+        int copyFrames = Math.Min(sourceFrameCount, destinationFrameCount);
+        double timelineStepPerFrame = transportRate / Math.Max(1, sampleRate);
+        bool hasAnyFade = envelope.EffectiveFadeInSeconds > 0.001 || envelope.EffectiveFadeOutSeconds > 0.001;
+
+        if (!hasAnyFade)
+        {
+            float flatGain = (float)envelope.BaseVolume;
+            for (int f = 0; f < copyFrames; f++)
+            {
+                int srcIdx = f * Channels;
+                int dstIdx = destinationStartSampleOffset + (f * Channels);
+                destinationStereo[dstIdx] += sourceStereo[srcIdx] * flatGain;
+                destinationStereo[dstIdx + 1] += sourceStereo[srcIdx + 1] * flatGain;
+            }
+
+            return;
+        }
+
+        for (int f = 0; f < copyFrames; f++)
+        {
+            double sampleTimelineSec = overlapStartTimelineSeconds + (f * timelineStepPerFrame);
+            float gain = EditorAudioEnvelopeCalculator.EvaluateGainAtTime(clip, envelope, sampleTimelineSec);
+            if (gain <= 0.00001f)
+            {
+                continue;
+            }
+
+            int srcIdx = f * Channels;
+            int dstIdx = destinationStartSampleOffset + (f * Channels);
+            destinationStereo[dstIdx] += sourceStereo[srcIdx] * gain;
+            destinationStereo[dstIdx + 1] += sourceStereo[srcIdx + 1] * gain;
+        }
+    }
+
+    /// <summary>
+    /// Pure linear resampling helper retained for shuttle fallback / direct comparison tests.
     /// </summary>
     public static void MixResampledStereo(
         float[] sourceStereo,
@@ -285,6 +362,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
 
     private void MixSingleClipLocked(
         EditorClip clip,
+        ResolvedAudioClipEnvelope envelope,
         float[] destination,
         int destinationOffset,
         int totalBlockFrames,
@@ -328,33 +406,118 @@ public sealed class EditorTimelineAudioMixer : IDisposable
             return;
         }
 
-        double effectiveRate = clipSpeed * transportRate;
+        double effectiveRate = Math.Clamp(clipSpeed * transportRate, 0.25, 4.0);
         double sourceStart = clip.MapTimelineToSourceSeconds(overlapStart);
-        // Request exact frame counts at 1.0x so sequential audio decoding stays sample-locked with zero drift.
-        int sourceFramesNeeded = Math.Abs(effectiveRate - 1.0) < 0.001
-            ? dstFramesToFill
-            : Math.Max(1, (int)Math.Ceiling(dstFramesToFill * effectiveRate) + 2);
-        int neededFloats = sourceFramesNeeded * Channels;
-        if (_scratchBuffer.Length < neededFloats)
+
+        // 1. Standard 1.0x speed path: zero-latency sample-locked direct decode + per-sample envelope.
+        if (Math.Abs(effectiveRate - 1.0) < 0.001)
         {
-            _scratchBuffer = new float[neededFloats];
+            int neededFloats = dstFramesToFill * Channels;
+            if (_scratchBuffer.Length < neededFloats)
+            {
+                _scratchBuffer = new float[neededFloats];
+            }
+
+            int decodedFrames = reader.ReadStereoFramesAt(sourceStart, _scratchBuffer, dstFramesToFill);
+            if (decodedFrames <= 0)
+            {
+                return;
+            }
+
+            MixEnvelopedStereo(
+                _scratchBuffer,
+                decodedFrames,
+                destination,
+                destinationOffset + (dstFrameOffset * Channels),
+                dstFramesToFill,
+                clip,
+                envelope,
+                overlapStart,
+                _sampleRate,
+                transportRate);
+            return;
         }
 
-        int decodedFrames = reader.ReadStereoFramesAt(sourceStart, _scratchBuffer, sourceFramesNeeded);
-        if (decodedFrames <= 0)
+        // 2. Non-1.0x speed path: real-time stereo-coherent WSOLA pitch-preserving time-stretch.
+        StereoWsolaTimeStretcher stretcher = GetOrCreateStretcherLocked(clip.Id);
+        stretcher.SetTempo(effectiveRate);
+
+        // Detect first play or timeline seek discontinuity relative to the clip's exact output read cursor.
+        if (!double.IsFinite(stretcher.CurrentReadSourceSeconds) ||
+            Math.Abs(sourceStart - stretcher.CurrentReadSourceSeconds) > WsolaSeekDiscontinuitySeconds)
+        {
+            stretcher.Reset(sourceStart);
+        }
+
+        // Feed decoded source chunks until WSOLA has enough output frames for this audio block.
+        int feedGuard = 0;
+        while (stretcher.AvailableOutputFrames < dstFramesToFill && feedGuard++ < 16)
+        {
+            int sourceFramesToPull = Math.Max(512, stretcher.EstimateNeededSourceFrames(dstFramesToFill));
+            int neededFloats = sourceFramesToPull * Channels;
+            if (_scratchBuffer.Length < neededFloats)
+            {
+                _scratchBuffer = new float[neededFloats];
+            }
+
+            double feedCursor = double.IsFinite(stretcher.SourceFeedCursorSeconds)
+                ? stretcher.SourceFeedCursorSeconds
+                : sourceStart;
+
+            int decoded = reader.ReadStereoFramesAt(feedCursor, _scratchBuffer, sourceFramesToPull);
+            if (decoded <= 0)
+            {
+                stretcher.FlushEndOfStream();
+                break;
+            }
+
+            stretcher.PushSourceFrames(_scratchBuffer.AsSpan(0, decoded * Channels), decoded);
+        }
+
+        int outFloats = dstFramesToFill * Channels;
+        if (_wsolaOutBuffer.Length < outFloats)
+        {
+            _wsolaOutBuffer = new float[outFloats];
+        }
+
+        int stretchedFrames = stretcher.ReadOutputFrames(_wsolaOutBuffer, dstFramesToFill);
+        if (stretchedFrames <= 0)
         {
             return;
         }
 
-        float gain = Math.Clamp((float)clip.Volume, 0.0f, 2.0f);
-        MixResampledStereo(
-            _scratchBuffer,
-            decodedFrames,
+        MixEnvelopedStereo(
+            _wsolaOutBuffer,
+            stretchedFrames,
             destination,
             destinationOffset + (dstFrameOffset * Channels),
             dstFramesToFill,
-            effectiveRate,
-            gain);
+            clip,
+            envelope,
+            overlapStart,
+            _sampleRate,
+            transportRate);
+    }
+
+    private StereoWsolaTimeStretcher GetOrCreateStretcherLocked(string clipId)
+    {
+        if (_stretchersByClipId.TryGetValue(clipId, out StereoWsolaTimeStretcher? existing) &&
+            existing.SampleRate == _sampleRate)
+        {
+            return existing;
+        }
+
+        var created = new StereoWsolaTimeStretcher(_sampleRate);
+        _stretchersByClipId[clipId] = created;
+        return created;
+    }
+
+    private void ResetStretchersLocked()
+    {
+        foreach (StereoWsolaTimeStretcher stretcher in _stretchersByClipId.Values)
+        {
+            stretcher.Reset();
+        }
     }
 
     private FfmpegNativeAudioTrackReader? GetOrCreateReaderLocked(EditorClip clip)
@@ -374,6 +537,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
 
             existing.Dispose();
             _readersByClipId.Remove(clip.Id);
+            _stretchersByClipId.Remove(clip.Id);
             _readerLruOrder.Remove(clip.Id);
         }
 
@@ -399,6 +563,8 @@ public sealed class EditorTimelineAudioMixer : IDisposable
                 evicted.Dispose();
                 _readersByClipId.Remove(oldestId);
             }
+
+            _stretchersByClipId.Remove(oldestId);
         }
 
         return created;
@@ -423,6 +589,7 @@ public sealed class EditorTimelineAudioMixer : IDisposable
         }
 
         _readersByClipId.Clear();
+        _stretchersByClipId.Clear();
         _readerLruOrder.Clear();
     }
 
