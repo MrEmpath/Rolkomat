@@ -4,7 +4,7 @@
 
 1. **Module 1 — Local AI Video Scanner:** Analyzes folders of HD or 4K video clips via a local AI model (LM Studio by default, or optional OpenAI-compatible network models) using read-only frame sampling and saves uniform, structured sidecar descriptions next to each video file without touching the original clips.
 2. **Module 2 — Beat-Aware Reel Builder & VEGAS Pro 19 Exporter:** Combines clip descriptions, optional manual still images (`.jpg`, `.png`, `.bmp`), an `.mp3` music track (with automatic local waveform & BPM beat-grid alignment), and an editing prompt to generate a reel preview, supports locking preferred shots across regeneration passes, hands off timelines one-way to Module 3 (`Send to Video Editor →`), and exports timelines compatible with **VEGAS Pro 19** in **VEGAS Text EDL**, **XML**, **CMX 3600 EDL**, or **AAF** format.
-3. **Module 3 — Standalone Multi-Track Video Editor & Video Editor Settings (Phased Delivery — Stage 3A live):** Built-in multi-track NLE workspace (`V1..Vn`, `A1..An`, `T1..Tn`) with Editor Media Bin, drag-to-move, source-clamped left/right edge trim, `Split (S)`, `Ripple Edit`, `Snap to Beats`, bounded `Undo/Redo`, instant read-only playhead frame & text overlay preview, unified `.rkmproj` v2.0 persistence, and a dedicated **Video Editor Settings** tab for standalone portability (`<AppDir>\ffmpeg\`, `portable.mode`) and 1-click hardware profiles (**NVIDIA RTX 3060** vs. **Legacy / Low-End GPU Safe Mode**, e.g. GeForce GT 540M).
+3. **Module 3 — Standalone Multi-Track Video Editor & Video Editor Settings (Phased Delivery — Stages 3A & 3B live):** Built-in multi-track NLE workspace (`V1..Vn`, `A1..An`, `T1..Tn`) powered by Rollkomat's **Option B real-time engine** (`FFmpeg.AutoGen 8.1` + `SkiaSharp` + `NAudio` WASAPI/WaveOut) with VEGAS Pro Z-Order multi-layer compositing, live color/geometry/outline/speed Inspector scrubbing (single coalesced Undo step per gesture), full transport + `J/K/L` shuttle, non-destructive background **Auto-Proxy (4K/HEVC)** + manual `Generate Proxy`, unified `.rkmproj` v2.0 persistence, and a dedicated **Video Editor Settings** tab for standalone portability (`<AppDir>\ffmpeg\`, `portable.mode`), 1-click `Download FFmpeg 8.1 Shared DLLs`, and hardware profiles (**NVIDIA RTX 3060** vs. **Legacy / Low-End GPU Safe Mode**, e.g. GeForce GT 540M).
 
 ---
 
@@ -16,18 +16,26 @@
 - **Version Control:** Git (for GitHub branch-per-change workflow)
 - **Local AI Runtime:** LM Studio (or any OpenAI-compatible local inference server exposing `/v1/chat/completions`)
 - **Local Media & AAF Tools:**
-  - **FFmpeg / FFprobe** (read-only frame extraction, metadata probing, and preview assembly)
+  - **FFmpeg / FFprobe CLI + FFmpeg 8.1 Shared DLLs** (read-only frame extraction, metadata probing, proxy generation, and Stage 3B real-time decoding via `FFmpeg.AutoGen 8.1.0`)
   - **Python 3.10+** with **`pyaaf2`** inside the local `.venv` (for binary AAF export)
 
 ---
 
-## Installing Companion Tools (FFmpeg & `pyaaf2`)
+## Installing Companion Tools (FFmpeg, FFmpeg 8.1 Shared DLLs & `pyaaf2`)
 
-Run the included setup helper from the repository root in PowerShell to install or verify **FFmpeg** (via `winget`) and create the local `.venv` with **`pyaaf2`**:
+Run the included setup helper from the repository root in PowerShell to install or verify **FFmpeg** (via `winget`), stage ABI-matched **FFmpeg 8.1 Shared DLLs** (`BtbN/FFmpeg-Builds` `.zip` extracted with built-in `Expand-Archive`, no 7-Zip required), and create the local `.venv` with **`pyaaf2`**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1
 ```
+
+To also stage `ffmpeg.exe`, `ffprobe.exe`, and all FFmpeg 8.1 Shared DLLs directly into a portable published folder (`<PortableDir>\ffmpeg\`) for zero-setup deployment on another PC:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1 -PortableOutputDir "C:\Path\To\Published\Rollkomat"
+```
+
+> You can also download the ABI-matched FFmpeg 8.1 Shared DLLs directly inside the app via **`Video Editor Settings` -> `Download FFmpeg 8.1 Shared DLLs`** (with explicit URL/destination confirmation).
 
 To verify `pyaaf2` manually at any time:
 
@@ -60,9 +68,11 @@ To verify `pyaaf2` manually at any time:
    - Enter your assembly prompt and click **Generate Reel** (with overflow warning + `[Overflow]` slots for manual deletion when `Must-include` count exceeds target slots). Lock approved slots, remove unwanted slots, click **Regenerate Unlocked**, watch the 540p temporary preview in the embedded player (click any timeline row to seek), save/load unified `.rkmproj` v2.0 files, click **Send to Video Editor →** to continue editing in Module 3, or click **Export to VEGAS Pro 19** to generate your timeline (with `[Overflow]` Include/Skip/Cancel prompt, post-export summary report, and **Open Export Folder**).
 7. In the **Module 3: Video Editor** tab (and **Video Editor Settings** tab):
    - Press **F11** (or click **`⛶ Fullscreen (F11)`** in the header) anytime for 16:9 horizontal fullscreen editing.
-   - Receive a one-way copy from Module 2 (`Send to Video Editor →`) or build a standalone timeline from scratch by dragging video, image, or audio (`.mp3`/`.wav`) files into the **Editor Media Bin** or straight onto tracks, plus **`+ Text`** for title overlays.
-   - Manage dynamic `Video`, `Audio`, and `Text` tracks (`M` Mute, `S` Solo, `L` Lock, `×` Remove), move clips across compatible tracks, trim left/right edges, press **`S`** to split at the playhead, toggle **Snap to Beats / Edges** and **Ripple Edit**, zoom with **`Ctrl + Mouse Wheel`**, and use **`Ctrl+Z` / `Ctrl+Y`** Undo/Redo.
-   - In **Video Editor Settings**, switch between **RTX 3060 / High Perf** and **Legacy GPU / GT 540M Safe Mode**, configure standalone portable `<AppDir>\ffmpeg\` / `<AppDir>\cache\` folders (or create a `portable.mode` file beside `Rollkomat.App.exe` to store settings in `<AppDir>\data\`), and run **Check Video Engine & Portable Tools** diagnostics.
+   - Receive a one-way copy from Module 2 (`Send to Video Editor →`) or build a standalone timeline from scratch by dragging video, image, or audio (`.mp3`/`.wav`) files into the **Editor Media Bin** or straight onto tracks, plus **`+ Text`** for SkiaSharp-rendered title overlays with custom outlines.
+   - Play your multi-track timeline in real time using **`Space`** (`Play/Pause`), **`Stop`**, **`Loop`**, **`J / K / L`** (shuttle reverse / pause / forward 1×–4×), **`Home / End`**, and **`Left / Right`** frame stepping — backed by the `FFmpeg.AutoGen 8.1` + `SkiaSharp` + `NAudio` Audio Master Clock engine (automatically falling back gracefully to Stage 3A frame preview if Shared DLLs are not staged yet).
+   - Adjust live **Color & Geometry** (`Brightness`, `Contrast`, `Saturation`, `Exposure`, `Temperature`, `Tint`, `Scale`, `Position X/Y`, `Rotation`, `Opacity`), **Text / Title Outline**, **Beat-Friendly Speed (`0.25x–4.0x`)**, and **Audio Volume/Mute** directly in the Inspector with instant preview and single-step coalesced Undo (`Ctrl+Z` / `Ctrl+Y`).
+   - Use **`Generate Proxy`** in the Media Bin or enable **`Auto-generate lightweight playback proxies for 4K / HEVC clips`** in **Video Editor Settings** (all proxies live strictly inside `<CacheDir>\proxies\`; originals are never modified).
+   - In **Video Editor Settings**, switch between **RTX 3060 / High Perf** and **Legacy GPU / GT 540M Safe Mode**, click **`Download FFmpeg 8.1 Shared DLLs`** (confirmation-gated), monitor/clear the proxy cache (**`Clear Proxy Cache`**), configure standalone portable `<AppDir>\ffmpeg\` / `<AppDir>\cache\` folders (or `portable.mode`), and run **Check Video Engine & Portable Tools** diagnostics.
 
 - Click **`? User Guide`** in the top-right header at any time to open the built-in 100% offline **Polish / English** manual (`docs/USER_GUIDE_PL.md` and `docs/USER_GUIDE_EN.md`) with rendered Markdown formatting, Table of Contents navigation, and in-document search.
 
@@ -79,6 +89,7 @@ dotnet build .\Rollkomat.slnx
 ```text
 Rollkomat/
 ├── Rollkomat.slnx                  # Visual Studio 2026 solution
+├── nuget.config                    # Explicit nuget.org source for clean VS 2026 / CLI restores
 ├── AGENTS.md                       # AI agent contract, architecture, standards & workflow
 ├── README.md                       # Setup, Visual Studio 2026 & workflow guide
 ├── CHANGELOG.md                    # Chronological release log (maintained by scribe)
@@ -89,10 +100,10 @@ Rollkomat/
 ├── .agents/                        # 6 specialized AI agent definitions
 ├── docs/                           # Bilingual offline end-user guides (USER_GUIDE_PL.md, USER_GUIDE_EN.md)
 ├── src/
-│   ├── Rollkomat.Core/             # Pure .NET 10 domain (Scanning, Assembly, Export, Editor), settings (including VideoEditorSettings), validation, FFmpeg media/BPM/preview/frame probe, AI Model Guard, Module 1 scanner, Module 2 assembly, Module 3 multi-track timeline engine/mapper/portable resolver & VEGAS 19 exporters
-│   └── Rollkomat.App/              # WPF desktop UI (MVVM) optimized for 16:9 (1920x1080): Module 1, Module 2 Reel Builder, Module 3 Video Editor (MultiTrackTimelineControl), Video Editor Settings, AI & Model Settings, offline Markdown User Guide reader, preview players, export dialogs, DPAPI token protector & appsettings.json
+│   ├── Rollkomat.Core/             # Pure .NET 10 domain (Scanning, Assembly, Export, Editor), settings (VideoEditorSettings), validation, FFmpeg media/BPM/preview/probe, AI Model Guard, Module 1 scanner, Module 2 assembly, Module 3 multi-track timeline engine, Option B real-time engine (FFmpeg.AutoGen 8.1 decoders, SkiaSharp multi-layer compositor, float32 PCM audio mixer, LRU frame cache), Auto-Proxy service, ABI loader/downloader, portable resolver & VEGAS 19 exporters
+│   └── Rollkomat.App/              # WPF desktop UI (MVVM) optimized for 16:9 (1920x1080): Module 1, Module 2 Reel Builder, Module 3 Video Editor (MultiTrackTimelineControl + NAudio real-time playback engine + live Inspector), Video Editor Settings, AI & Model Settings, offline Markdown User Guide reader, preview players, export dialogs, DPAPI token protector & appsettings.json
 ├── tools/                          # Python AAF export bridge (requirements.txt, aaf_bridge.py)
-└── scripts/                        # Local companion tool setup (setup-tools.ps1)
+└── scripts/                        # Local companion tool setup (setup-tools.ps1 for FFmpeg CLI, FFmpeg 8.1 Shared DLLs & .venv/pyaaf2)
 ```
 
 ---

@@ -163,6 +163,11 @@
                                     Padding="9,4"
                                     Margin="0,0,5,4"
                                     ToolTip="Place selected Media Bin item on a compatible track at the playhead" />
+                            <Button Content="Generate Proxy"
+                                    Command="{Binding GenerateSelectedProxyCommand}"
+                                    Padding="8,4"
+                                    Margin="0,0,5,4"
+                                    ToolTip="Create a lightweight read-only playback proxy in cache\proxies\ (source file untouched)" />
                             <Button Content="Remove"
                                     Command="{Binding RemoveSelectedBinItemCommand}"
                                     Padding="8,4"
@@ -184,6 +189,7 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="38" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Border Grid.Column="0"
                                                 Background="{DynamicResource SurfaceAltBrush}"
@@ -210,6 +216,21 @@
                                                        Foreground="{DynamicResource TextMutedBrush}"
                                                        TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
+                                        <Border Grid.Column="2"
+                                                Visibility="{Binding HasProxyBadge, Converter={StaticResource BoolToVis}}"
+                                                Background="{DynamicResource SuccessTintBrush}"
+                                                BorderBrush="{DynamicResource SuccessBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Padding="5,1"
+                                                Margin="6,0,0,0"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ProxyBadgeText}"
+                                                       FontFamily="Consolas"
+                                                       FontSize="9.5"
+                                                       FontWeight="Bold"
+                                                       Foreground="{DynamicResource SuccessBrush}" />
+                                        </Border>
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
@@ -263,7 +284,7 @@
                             </StackPanel>
                         </DockPanel>
 
-                        <!-- Aspect-locked Video Canvas with Live Text Overlays -->
+                        <!-- Aspect-locked Video Canvas (all V1..Vn + T1..Tn layers composited natively in SkiaSharp) -->
                         <Border Grid.Row="1"
                                 Background="#090A0D"
                                 BorderBrush="{DynamicResource BorderStrongBrush}"
@@ -277,93 +298,108 @@
                                       ClipToBounds="True">
                                     <Image Source="{Binding PreviewFrameImage}"
                                            Stretch="Uniform"
-                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                           RenderOptions.BitmapScalingMode="Linear" />
 
-                                    <!-- Visible Text Clips overlaid at playhead -->
-                                    <ItemsControl ItemsSource="{Binding VisibleTextOverlays}">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <Grid />
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Border Background="{Binding Background}"
-                                                        CornerRadius="6"
-                                                        Padding="12,6"
-                                                        Margin="18"
-                                                        HorizontalAlignment="{Binding HorizontalAlignment}"
-                                                        VerticalAlignment="{Binding VerticalAlignment}">
-                                                    <TextBlock Text="{Binding Text}"
-                                                               FontFamily="{Binding FontFamily}"
-                                                               FontSize="{Binding PreviewFontSize}"
-                                                               FontWeight="{Binding FontWeight}"
-                                                               Foreground="{Binding Foreground}"
-                                                               TextWrapping="Wrap"
-                                                               TextAlignment="Center" />
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-
-                                    <!-- Empty / Offline Status Overlay -->
+                                    <!-- Empty / Offline / Fallback Status Overlay -->
                                     <TextBlock Text="{Binding PreviewOverlayMessage}"
-                                               Foreground="#B4BCC8"
-                                               FontSize="15"
+                                               Foreground="#D6DCE6"
+                                               Background="#88090A0D"
+                                               Padding="12,8"
+                                               FontSize="14"
                                                TextWrapping="Wrap"
                                                TextAlignment="Center"
                                                HorizontalAlignment="Center"
                                                VerticalAlignment="Center"
-                                               Margin="24" />
+                                               Margin="20">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <Trigger Property="Text" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </Grid>
                             </Viewbox>
                         </Border>
 
-                        <!-- Transport & Timecode Bar -->
-                        <Grid Grid.Row="2" Margin="0,6,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <!-- Transport, Shuttle & Live Engine Telemetry Bar -->
+                        <StackPanel Grid.Row="2" Margin="0,6,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Content="⏮ 0:00"
-                                        Command="{Binding JumpToStartCommand}"
-                                        Padding="9,4"
-                                        Margin="0,0,5,0"
-                                        ToolTip="Jump playhead to 00:00:00" />
-                                <Button Content="◀ -1f"
-                                        Command="{Binding StepBackFrameCommand}"
-                                        Padding="9,4"
-                                        Margin="0,0,5,0"
-                                        ToolTip="Step back 1 frame (Left Arrow)" />
-                                <Border Background="{DynamicResource InputBgBrush}"
-                                        BorderBrush="{DynamicResource BorderStrongBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="5"
-                                        Padding="10,4"
-                                        Margin="0,0,5,0">
-                                    <TextBlock Text="{Binding PlayheadTimecodeText}"
-                                               FontFamily="Consolas"
-                                               FontWeight="Bold"
-                                               FontSize="13"
-                                               Foreground="{DynamicResource WarningBrush}" />
-                                </Border>
-                                <Button Content="+1f ▶"
-                                        Command="{Binding StepForwardFrameCommand}"
-                                        Padding="9,4"
-                                        ToolTip="Step forward 1 frame (Right Arrow)" />
-                            </StackPanel>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="{Binding PlayPauseButtonText}"
+                                            Command="{Binding TogglePlayPauseCommand}"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Padding="12,4"
+                                            Margin="0,0,5,0"
+                                            ToolTip="Play / Pause real-time timeline (Space; J/K/L shuttle)" />
+                                    <Button Content="⏹ Stop"
+                                            Command="{Binding StopPlaybackCommand}"
+                                            Padding="9,4"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Stop playback and return playhead to 00:00:00" />
+                                    <CheckBox Content="Loop"
+                                              IsChecked="{Binding IsLooping, Mode=TwoWay}"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,8,0"
+                                              ToolTip="Loop playback when reaching end of timeline" />
+                                    <Button Content="⏮"
+                                            Command="{Binding JumpToStartCommand}"
+                                            Padding="7,4"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Jump to start (Home)" />
+                                    <Button Content="◀ -1f"
+                                            Command="{Binding StepBackFrameCommand}"
+                                            Padding="7,4"
+                                            Margin="0,0,5,0"
+                                            ToolTip="Step back 1 frame (Left Arrow)" />
+                                    <Border Background="{DynamicResource InputBgBrush}"
+                                            BorderBrush="{DynamicResource BorderStrongBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="5"
+                                            Padding="9,4"
+                                            Margin="0,0,5,0">
+                                        <TextBlock Text="{Binding PlayheadTimecodeText}"
+                                                   FontFamily="Consolas"
+                                                   FontWeight="Bold"
+                                                   FontSize="12.5"
+                                                   Foreground="{DynamicResource WarningBrush}" />
+                                    </Border>
+                                    <Button Content="+1f ▶"
+                                            Command="{Binding StepForwardFrameCommand}"
+                                            Padding="7,4"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Step forward 1 frame (Right Arrow)" />
+                                    <Button Content="⏭"
+                                            Command="{Binding JumpToEndCommand}"
+                                            Padding="7,4"
+                                            ToolTip="Jump to end of timeline (End)" />
+                                </StackPanel>
 
-                            <TextBlock Grid.Column="2"
-                                       Text="{Binding PreviewCanvasHint}"
-                                       FontSize="11"
+                                <TextBlock Grid.Column="2"
+                                           Text="J/K/L: Shuttle"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="8,0,0,0" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding PreviewCanvasHint}"
+                                       FontFamily="Consolas"
+                                       FontSize="10.5"
                                        Foreground="{DynamicResource TextMutedBrush}"
-                                       VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"
-                                       MaxWidth="420" />
-                        </Grid>
+                                       Margin="0,4,0,0"
+                                       ToolTip="{Binding PreviewCanvasHint}" />
+                        </StackPanel>
                     </Grid>
                 </Border>
 
@@ -394,7 +430,13 @@
                         </StackPanel>
 
                         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel IsEnabled="{Binding HasSelectedClip}">
+                            <StackPanel x:Name="InspectorRootPanel"
+                                        IsEnabled="{Binding HasSelectedClip}"
+                                        Thumb.DragStarted="OnInspectorSliderDragStarted"
+                                        Thumb.DragCompleted="OnInspectorSliderDragCompleted"
+                                        PreviewMouseLeftButtonDown="OnInspectorPanelMouseDown"
+                                        PreviewMouseLeftButtonUp="OnInspectorPanelMouseUp"
+                                        LostKeyboardFocus="OnInspectorControlLostFocus">
                                 <!-- Offline warning banner -->
                                 <Border Visibility="{Binding InspectorIsOffline, Converter={StaticResource BoolToVis}}"
                                         Background="{DynamicResource DangerTintBrush}"
@@ -411,7 +453,7 @@
 
                                 <!-- Timing & Basic Properties -->
                                 <TextBlock Text="Display Name" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
-                                <TextBox Text="{Binding InspectorClipName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" Margin="0,0,0,6" />
+                                <TextBox Text="{Binding InspectorClipName, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,4" Margin="0,0,0,6" />
 
                                 <Grid Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
@@ -421,11 +463,11 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0">
                                         <TextBlock Text="Start (s)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
-                                        <TextBox Text="{Binding InspectorStartText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                        <TextBox Text="{Binding InspectorStartText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,4" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
                                         <TextBlock Text="Duration (s)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
-                                        <TextBox Text="{Binding InspectorDurationText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                        <TextBox Text="{Binding InspectorDurationText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,4" />
                                     </StackPanel>
                                 </Grid>
 
@@ -443,7 +485,7 @@
                                         <ColumnDefinition Width="46" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Speed:" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                    <Slider Grid.Column="1" Minimum="0.25" Maximum="4.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding InspectorSpeed, Mode=TwoWay}" />
+                                    <Slider Grid.Column="1" Minimum="0.25" Maximum="4.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding InspectorSpeed, Mode=TwoWay}" ToolTip="Beat-friendly speed (keeps timeline duration fixed unless clamped to source media end)" />
                                     <TextBlock Grid.Column="2" Text="{Binding InspectorSpeed, StringFormat='{}{0:0.##}x'}" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
 
@@ -468,17 +510,17 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="Fade In (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding InspectorFadeInText, UpdateSourceTrigger=PropertyChanged}" Padding="6,3" />
+                                            <TextBox Text="{Binding InspectorFadeInText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,3" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Fade Out (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding InspectorFadeOutText, UpdateSourceTrigger=PropertyChanged}" Padding="6,3" />
+                                            <TextBox Text="{Binding InspectorFadeOutText, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnNumericInspectorKeyDown" LostFocus="OnNumericInspectorLostFocus" Padding="6,3" />
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>
 
-                                <!-- Text Overlay Inspector (Text clips) -->
-                                <Expander Header="Text / Title Overlay"
+                                <!-- Text Overlay Inspector (Live SkiaSharp rendering) -->
+                                <Expander Header="Text / Title Overlay (Live)"
                                           IsExpanded="True"
                                           Visibility="{Binding HasSelectedTextClip, Converter={StaticResource BoolToVis}}"
                                           Margin="0,0,0,8">
@@ -520,36 +562,57 @@
                                                 <TextBox Text="{Binding InspectorTextBgColorHex, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" FontFamily="Consolas" />
                                             </StackPanel>
                                         </Grid>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="6" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Outline Color (#Hex)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <TextBox Text="{Binding InspectorTextOutlineColorHex, UpdateSourceTrigger=PropertyChanged}" Padding="5,3" FontFamily="Consolas" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="{Binding InspectorTextOutlineThickness, StringFormat='Outline: {0:0.#} px'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <Slider Minimum="0" Maximum="20" TickFrequency="0.5" Value="{Binding InspectorTextOutlineThickness, Mode=TwoWay}" Margin="0,4,0,0" />
+                                            </StackPanel>
+                                        </Grid>
                                         <CheckBox Content="Bold text" IsChecked="{Binding InspectorTextBold}" Margin="0,0,0,6" />
                                         <TextBlock Text="{Binding InspectorTextPosX, StringFormat='Horizontal Position: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTextPosX, Mode=TwoWay}" Margin="0,0,0,4" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.01" Value="{Binding InspectorTextPosX, Mode=TwoWay}" Margin="0,0,0,4" />
                                         <TextBlock Text="{Binding InspectorTextPosY, StringFormat='Vertical Position: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTextPosY, Mode=TwoWay}" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.01" Value="{Binding InspectorTextPosY, Mode=TwoWay}" />
                                     </StackPanel>
                                 </Expander>
 
-                                <!-- Video/Still Color & Transform Adjustments (Persisted in 3A, live SkiaSharp shaders in 3B) -->
-                                <Expander Header="Color &amp; Geometry Adjustments (Stage 3B Live)"
-                                          IsExpanded="False"
+                                <!-- Video/Still Color & Transform Adjustments (Live SkiaSharp 4x5 Matrix + 2D Transforms) -->
+                                <Expander Header="Color &amp; Geometry Adjustments (Live)"
+                                          IsExpanded="True"
                                           Visibility="{Binding HasSelectedVideoOrStillClip, Converter={StaticResource BoolToVis}}"
                                           Margin="0,0,0,8">
                                     <StackPanel>
                                         <TextBlock Text="{Binding InspectorBrightness, StringFormat='Brightness: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorBrightness, Mode=TwoWay}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorBrightness, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorContrast, StringFormat='Contrast: {0:0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
                                         <Slider Minimum="0" Maximum="3" TickFrequency="0.05" Value="{Binding InspectorContrast, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorSaturation, StringFormat='Saturation: {0:0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
                                         <Slider Minimum="0" Maximum="3" TickFrequency="0.05" Value="{Binding InspectorSaturation, Mode=TwoWay}" />
-                                        <TextBlock Text="{Binding InspectorExposure, StringFormat='Exposure: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <TextBlock Text="{Binding InspectorExposure, StringFormat='Exposure: {0:+0.00;-0.00;0.00} EV'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
                                         <Slider Minimum="-2" Maximum="2" TickFrequency="0.05" Value="{Binding InspectorExposure, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorTemperature, StringFormat='Temperature: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorTemperature, Mode=TwoWay}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTemperature, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorTint, StringFormat='Tint: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorTint, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorScale, StringFormat='Scale: {0:0.00}x'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="0.1" Maximum="3.0" TickFrequency="0.05" Value="{Binding InspectorScale, Mode=TwoWay}" />
+                                        <Slider Minimum="0.1" Maximum="3.0" TickFrequency="0.02" Value="{Binding InspectorScale, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorPositionX, StringFormat='Position X: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.01" Value="{Binding InspectorPositionX, Mode=TwoWay}" />
+                                        <TextBlock Text="{Binding InspectorPositionY, StringFormat='Position Y: {0:+0.00;-0.00;0.00}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <Slider Minimum="-1" Maximum="1" TickFrequency="0.01" Value="{Binding InspectorPositionY, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorRotation, StringFormat='Rotation: {0:0.#}°'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
                                         <Slider Minimum="-180" Maximum="180" TickFrequency="1" Value="{Binding InspectorRotation, Mode=TwoWay}" />
                                         <TextBlock Text="{Binding InspectorOpacity, StringFormat='Opacity: {0:P0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.05" Value="{Binding InspectorOpacity, Mode=TwoWay}" Margin="0,0,0,6" />
+                                        <Slider Minimum="0" Maximum="1" TickFrequency="0.02" Value="{Binding InspectorOpacity, Mode=TwoWay}" Margin="0,0,0,6" />
                                         <Button Content="Reset Adjustments" Command="{Binding ResetAdjustmentsCommand}" Padding="8,4" HorizontalAlignment="Left" />
                                     </StackPanel>
                                 </Expander>

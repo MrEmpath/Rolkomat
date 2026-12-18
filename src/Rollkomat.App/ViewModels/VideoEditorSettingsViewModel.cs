@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Windows.Input;
 using Microsoft.Win32;
+using Rollkomat.App.Services;
 using Rollkomat.Core.Configuration;
 using Rollkomat.Core.Editor;
 using Rollkomat.Core.Validation;
@@ -23,16 +24,31 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
     private readonly AppSettings _appSettings;
     private readonly VideoEditorSettingsValidator _validator;
     private readonly VideoEngineDiagnosticsService _diagnosticsService;
+    private readonly EditorProxyService _proxyService;
+    private readonly FfmpegSharedDownloaderService _sharedDownloaderService;
+    private readonly IModule2DialogService _dialogService;
     private readonly Func<VideoEditorSettings, string?> _persistSettings;
     private readonly Func<bool> _isExternalBusy;
+    private readonly Action _onSharedDllsInstalled;
+    private readonly Action _onBeforeClearProxyCache;
 
     private readonly AsyncRelayCommand _runDiagnosticsCommand;
+    private readonly AsyncRelayCommand _downloadSharedDllsCommand;
+    private readonly RelayCommand _cancelSharedDownloadCommand;
+    private readonly RelayCommand _clearProxyCacheCommand;
+    private readonly RelayCommand _refreshProxyStatsCommand;
     private readonly RelayCommand _applyRtxPresetCommand;
     private readonly RelayCommand _applyLegacyGpuPresetCommand;
     private readonly RelayCommand _applyAutoPresetCommand;
     private readonly RelayCommand _applyRecommendedProfileCommand;
     private readonly RelayCommand _saveCommand;
     private readonly RelayCommand _resetDefaultsCommand;
+
+    private CancellationTokenSource? _downloadCts;
+    private bool _isDownloadingSharedDlls;
+    private double _sharedDownloadProgressPercent;
+    private string _sharedDownloadStatusText = string.Empty;
+    private string _proxyCacheSummaryText = "Proxy Cache: 0 file(s), 0.0 MB";
 
     private EditorHardwareProfile _hardwareProfile;
     private EditorPreviewQuality _previewQuality;
@@ -68,14 +84,24 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
         VideoEditorSettings initialSettings,
         VideoEditorSettingsValidator validator,
         VideoEngineDiagnosticsService diagnosticsService,
+        EditorProxyService proxyService,
+        FfmpegSharedDownloaderService sharedDownloaderService,
+        IModule2DialogService dialogService,
         Func<VideoEditorSettings, string?> persistSettings,
-        Func<bool> isExternalBusy)
+        Func<bool> isExternalBusy,
+        Action onSharedDllsInstalled,
+        Action onBeforeClearProxyCache)
     {
         _appSettings = appSettings ?? throw new ArgumentNullException(nameof(appSettings));
         _validator = validator ?? throw new ArgumentNullException(nameof(validator));
         _diagnosticsService = diagnosticsService ?? throw new ArgumentNullException(nameof(diagnosticsService));
+        _proxyService = proxyService ?? throw new ArgumentNullException(nameof(proxyService));
+        _sharedDownloaderService = sharedDownloaderService ?? throw new ArgumentNullException(nameof(sharedDownloaderService));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _persistSettings = persistSettings ?? throw new ArgumentNullException(nameof(persistSettings));
         _isExternalBusy = isExternalBusy ?? throw new ArgumentNullException(nameof(isExternalBusy));
+        _onSharedDllsInstalled = onSharedDllsInstalled ?? throw new ArgumentNullException(nameof(onSharedDllsInstalled));
+        _onBeforeClearProxyCache = onBeforeClearProxyCache ?? throw new ArgumentNullException(nameof(onBeforeClearProxyCache));
 
         AvailableHardwareProfiles =
         [
@@ -125,7 +151,7 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
         AvailableSpeedAudioPolicies =
         [
             new(EditorSpeedAudioPolicy.AutoMuteWhenNotNormal, "Auto-Mute Original Audio when Speed != 1.0x"),
-            new(EditorSpeedAudioPolicy.PitchPreservedTimeStretch, "Pitch-Preserved Time Stretch")
+            new(EditorSpeedAudioPolicy.PitchPreservedTimeStretch, "Speed Resample (Stage 3B; full Pitch-Preserved Time Stretch in 3C)")
         ];
 
         AvailableExportEncoders =
@@ -147,8 +173,23 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
 
         _runDiagnosticsCommand = new AsyncRelayCommand(
             RunDiagnosticsAsync,
-            canExecute: () => !IsRunningDiagnostics && !_isExternalBusy(),
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls && !_isExternalBusy(),
             onException: ex => DiagnosticsReportText = $"Diagnostics failed: {ex.Message}");
+
+        _downloadSharedDllsCommand = new AsyncRelayCommand(
+            DownloadSharedDllsAsync,
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls && !_isExternalBusy(),
+            onException: ex => StatusText = $"FFmpeg Shared download failed: {ex.Message}");
+
+        _cancelSharedDownloadCommand = new RelayCommand(
+            CancelSharedDownload,
+            canExecute: () => IsDownloadingSharedDlls);
+
+        _clearProxyCacheCommand = new RelayCommand(
+            ClearProxyCache,
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
+
+        _refreshProxyStatsCommand = new RelayCommand(RefreshProxyCacheSummary);
 
         _applyRtxPresetCommand = new RelayCommand(
             () =>
@@ -156,7 +197,7 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
                 LoadFromSettings(VideoEditorSettings.CreateHighPerformanceRtxPreset(BuildSettingsOrDefault()));
                 StatusText = "Applied High Performance (RTX 3060) preset. Click 'Save Video Editor Settings' to persist.";
             },
-            canExecute: () => !IsRunningDiagnostics);
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
 
         _applyLegacyGpuPresetCommand = new RelayCommand(
             () =>
@@ -164,7 +205,7 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
                 LoadFromSettings(VideoEditorSettings.CreateLegacyLowEndGpuPreset(BuildSettingsOrDefault()));
                 StatusText = "Applied Legacy / Low-End GPU Safe Mode (GT 540M CPU fallback) preset. Click 'Save Video Editor Settings' to persist.";
             },
-            canExecute: () => !IsRunningDiagnostics);
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
 
         _applyAutoPresetCommand = new RelayCommand(
             () =>
@@ -172,7 +213,7 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
                 LoadFromSettings(VideoEditorSettings.CreateDefault());
                 StatusText = "Applied Auto-Detect balanced defaults. Click 'Save Video Editor Settings' to persist.";
             },
-            canExecute: () => !IsRunningDiagnostics);
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
 
         _applyRecommendedProfileCommand = new RelayCommand(
             () =>
@@ -186,21 +227,23 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
                     _applyLegacyGpuPresetCommand.Execute(null);
                 }
             },
-            canExecute: () => !IsRunningDiagnostics && _lastRecommendedProfile.HasValue);
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls && _lastRecommendedProfile.HasValue);
 
-        _saveCommand = new RelayCommand(SaveSettings, canExecute: () => !IsRunningDiagnostics && !_isExternalBusy());
+        _saveCommand = new RelayCommand(SaveSettings, canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls && !_isExternalBusy());
         _resetDefaultsCommand = new RelayCommand(
             () =>
             {
                 LoadFromSettings(VideoEditorSettings.CreateDefault());
                 StatusText = "Restored default Video Editor Settings. Click 'Save Video Editor Settings' to persist.";
             },
-            canExecute: () => !IsRunningDiagnostics);
+            canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
 
-        BrowseFfmpegFolderCommand = new RelayCommand(BrowseFfmpegFolder, canExecute: () => !IsRunningDiagnostics);
-        BrowseCacheFolderCommand = new RelayCommand(BrowseCacheFolder, canExecute: () => !IsRunningDiagnostics);
-        ClearFfmpegFolderCommand = new RelayCommand(() => PortableFfmpegSharedPath = string.Empty, canExecute: () => !IsRunningDiagnostics);
-        ClearCacheFolderCommand = new RelayCommand(() => PortableCacheDirectory = string.Empty, canExecute: () => !IsRunningDiagnostics);
+        BrowseFfmpegFolderCommand = new RelayCommand(BrowseFfmpegFolder, canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
+        BrowseCacheFolderCommand = new RelayCommand(BrowseCacheFolder, canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
+        ClearFfmpegFolderCommand = new RelayCommand(() => PortableFfmpegSharedPath = string.Empty, canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
+        ClearCacheFolderCommand = new RelayCommand(() => PortableCacheDirectory = string.Empty, canExecute: () => !IsRunningDiagnostics && !IsDownloadingSharedDlls);
+
+        RefreshProxyCacheSummary();
     }
 
     /// <summary>
@@ -459,7 +502,41 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
         private set => SetProperty(ref _resolvedPathsSummary, value);
     }
 
+    public bool IsDownloadingSharedDlls
+    {
+        get => _isDownloadingSharedDlls;
+        private set
+        {
+            if (SetProperty(ref _isDownloadingSharedDlls, value))
+            {
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public double SharedDownloadProgressPercent
+    {
+        get => _sharedDownloadProgressPercent;
+        private set => SetProperty(ref _sharedDownloadProgressPercent, value);
+    }
+
+    public string SharedDownloadStatusText
+    {
+        get => _sharedDownloadStatusText;
+        private set => SetProperty(ref _sharedDownloadStatusText, value);
+    }
+
+    public string ProxyCacheSummaryText
+    {
+        get => _proxyCacheSummaryText;
+        private set => SetProperty(ref _proxyCacheSummaryText, value);
+    }
+
     public ICommand RunDiagnosticsCommand => _runDiagnosticsCommand;
+    public ICommand DownloadSharedDllsCommand => _downloadSharedDllsCommand;
+    public ICommand CancelSharedDownloadCommand => _cancelSharedDownloadCommand;
+    public ICommand ClearProxyCacheCommand => _clearProxyCacheCommand;
+    public ICommand RefreshProxyStatsCommand => _refreshProxyStatsCommand;
     public ICommand ApplyRtxPresetCommand => _applyRtxPresetCommand;
     public ICommand ApplyLegacyGpuPresetCommand => _applyLegacyGpuPresetCommand;
     public ICommand ApplyAutoPresetCommand => _applyAutoPresetCommand;
@@ -501,12 +578,33 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
     public void RaiseCommandStates()
     {
         _runDiagnosticsCommand.RaiseCanExecuteChanged();
+        _downloadSharedDllsCommand.RaiseCanExecuteChanged();
+        _cancelSharedDownloadCommand.RaiseCanExecuteChanged();
+        _clearProxyCacheCommand.RaiseCanExecuteChanged();
         _applyRtxPresetCommand.RaiseCanExecuteChanged();
         _applyLegacyGpuPresetCommand.RaiseCanExecuteChanged();
         _applyAutoPresetCommand.RaiseCanExecuteChanged();
         _applyRecommendedProfileCommand.RaiseCanExecuteChanged();
         _saveCommand.RaiseCanExecuteChanged();
         _resetDefaultsCommand.RaiseCanExecuteChanged();
+    }
+
+    public void RefreshProxyCacheSummary()
+    {
+        ProxyCacheStats stats = _proxyService.GetCacheStats();
+        ProxyCacheSummaryText = $"Proxy Cache: {stats.FileCount} file(s), {stats.TotalMegabytes:0.0} MB ({stats.ProxyDirectory})";
+    }
+
+    public void CancelPendingDownloadOnShutdown()
+    {
+        try
+        {
+            _downloadCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore during shutdown.
+        }
     }
 
     private void LoadFromSettings(VideoEditorSettings settings)
@@ -697,18 +795,115 @@ public sealed class VideoEditorSettingsViewModel : ObservableObject
         }
     }
 
+    private async Task DownloadSharedDllsAsync()
+    {
+        VideoEditorSettings current = BuildSettingsOrDefault();
+        string targetDir = PortableToolPathResolver.ResolveRecommendedSharedDllInstallDirectory(current);
+
+        bool confirmed = _dialogService.ConfirmYesNo(
+            $"Download FFmpeg {FfmpegSharedRuntimeCatalog.ExpectedFfmpegVersionLabel} Shared DLLs?",
+            $"Rollkomat is about to download the official Windows x64 GPL Shared FFmpeg archive (~87 MB) for Module 3 real-time playback:\n\n" +
+            $"Source URL:\n{FfmpegSharedRuntimeCatalog.OfficialSharedArchiveUrl}\n\n" +
+            $"Destination Folder:\n{targetDir}\n\n" +
+            $"Only bin/*.dll, ffmpeg.exe, and ffprobe.exe will be extracted safely (source media files are never touched). Continue?");
+
+        if (!confirmed)
+        {
+            StatusText = "FFmpeg Shared DLL download cancelled before connecting.";
+            return;
+        }
+
+        _downloadCts?.Dispose();
+        _downloadCts = new CancellationTokenSource();
+        IsDownloadingSharedDlls = true;
+        SharedDownloadProgressPercent = 0.0;
+        SharedDownloadStatusText = "Starting download...";
+
+        var progress = new Progress<FfmpegDownloadProgress>(p =>
+        {
+            SharedDownloadProgressPercent = p.Percent;
+            SharedDownloadStatusText = p.StageMessage;
+        });
+
+        try
+        {
+            FfmpegDownloadResult result = await _sharedDownloaderService.DownloadAndInstallAsync(
+                targetDir,
+                progress,
+                _downloadCts.Token);
+
+            StatusText = result.Message;
+            SharedDownloadStatusText = result.Message;
+
+            if (result.Succeeded)
+            {
+                RefreshResolvedPathsSummary();
+                _onSharedDllsInstalled();
+                await RunDiagnosticsAsync();
+            }
+        }
+        finally
+        {
+            IsDownloadingSharedDlls = false;
+            _downloadCts?.Dispose();
+            _downloadCts = null;
+        }
+    }
+
+    private void CancelSharedDownload()
+    {
+        try
+        {
+            _downloadCts?.Cancel();
+            SharedDownloadStatusText = "Cancelling download...";
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore.
+        }
+    }
+
+    private void ClearProxyCache()
+    {
+        ProxyCacheStats stats = _proxyService.GetCacheStats();
+        if (stats.FileCount == 0)
+        {
+            RefreshProxyCacheSummary();
+            StatusText = "Proxy cache is already empty.";
+            return;
+        }
+
+        bool confirmed = _dialogService.ConfirmYesNo(
+            "Clear Module 3 Proxy Cache?",
+            $"Delete {stats.FileCount} lightweight proxy file(s) ({stats.TotalMegabytes:0.0} MB) inside:\n{stats.ProxyDirectory}\n\nOriginal source video files are NEVER modified or deleted.");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _onBeforeClearProxyCache();
+        int deleted = _proxyService.ClearProxyCache();
+        RefreshProxyCacheSummary();
+        StatusText = $"Cleared {deleted} proxy file(s) from cache (all original source media untouched).";
+    }
+
     private void RefreshResolvedPathsSummary()
     {
         PortableToolResolution resolved = PortableToolPathResolver.Resolve(_appSettings, BuildSettingsOrDefault());
-        string dllStatus = resolved.MissingSharedDllPrefixes.Count == 0 && !string.IsNullOrWhiteSpace(resolved.FfmpegSharedDllDirectory)
-            ? $"Ready ({resolved.FfmpegSharedDllDirectory})"
-            : $"Not staged yet (Stage 3B — place DLLs in {Path.Combine(AppContext.BaseDirectory, "ffmpeg")})";
+        FfmpegNativeLoadResult nativeCheck = FfmpegNativeLibraryLoader.TryEnsureInitialized(resolved);
+        string dllStatus = nativeCheck.IsReady
+            ? $"READY ({nativeCheck.LoadedDirectory} — {nativeCheck.NativeVersionSummary})"
+            : (nativeCheck.IsAbiMismatch
+                ? $"ABI MISMATCH ({resolved.FfmpegSharedDllDirectory ?? "none"} — requires FFmpeg {FfmpegSharedRuntimeCatalog.ExpectedFfmpegVersionLabel})"
+                : $"Not staged yet (click 'Download FFmpeg {FfmpegSharedRuntimeCatalog.ExpectedFfmpegVersionLabel} Shared DLLs' or run setup-tools.ps1)");
 
         ResolvedPathsSummary =
             $"Active FFmpeg: {resolved.FfmpegExecutablePath} ({(resolved.IsFfmpegPortable ? "Portable" : "System/Config")})\n" +
             $"Active FFprobe: {resolved.FfprobeExecutablePath}\n" +
             $"FFmpeg Shared DLLs: {dllStatus}\n" +
             $"Active Cache Dir: {resolved.CacheDirectoryPath} ({(resolved.IsCachePortable ? "Portable" : "System Temp")})";
+
+        RefreshProxyCacheSummary();
     }
 
     private static bool TryParseDecimal(string? raw, out double value)

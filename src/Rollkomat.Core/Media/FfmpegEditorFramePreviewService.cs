@@ -70,7 +70,7 @@ public sealed class FfmpegEditorFramePreviewService : IEditorFramePreviewService
         string[] args =
         [
             "-v", "error",
-            "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration",
             "-show_entries", "format=duration",
             "-of", "json",
             normalized
@@ -203,6 +203,7 @@ public sealed class FfmpegEditorFramePreviewService : IEditorFramePreviewService
         int width = 0;
         int height = 0;
         double fps = 0.0;
+        string videoCodec = string.Empty;
         bool hasAudio = false;
         double streamDuration = 0.0;
 
@@ -215,6 +216,9 @@ public sealed class FfmpegEditorFramePreviewService : IEditorFramePreviewService
                 {
                     width = ReadInt(stream, "width");
                     height = ReadInt(stream, "height");
+                    videoCodec = stream.TryGetProperty("codec_name", out JsonElement cn) && cn.ValueKind == JsonValueKind.String
+                        ? (cn.GetString()?.Trim() ?? string.Empty)
+                        : string.Empty;
                     fps = ParseRate(stream, "avg_frame_rate");
                     if (fps <= 0.1)
                     {
@@ -258,7 +262,8 @@ public sealed class FfmpegEditorFramePreviewService : IEditorFramePreviewService
             HasAudioStream: kind == EditorClipKind.Audio || hasAudio,
             Width: width,
             Height: height,
-            Fps: fps > 0.1 && fps <= 240.0 ? Math.Round(fps, 3) : 0.0);
+            Fps: fps > 0.1 && fps <= 240.0 ? Math.Round(fps, 3) : 0.0,
+            VideoCodec: videoCodec);
     }
 
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunTextProcessAsync(

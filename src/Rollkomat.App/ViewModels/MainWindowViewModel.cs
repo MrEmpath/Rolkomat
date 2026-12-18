@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Rollkomat.App.Services;
 using Rollkomat.App.Themes;
@@ -35,6 +36,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     private readonly IModule2DialogService _dialogService;
     private readonly AafTimelineExporter _aafTimelineExporter;
     private readonly IEditorFramePreviewService _editorFramePreviewService;
+    private readonly EditorProxyService _editorProxyService;
+    private readonly EditorRealtimePlaybackEngine _editorPlaybackEngine;
 
     private readonly AsyncRelayCommand _testConnectionCommand;
     private readonly AsyncRelayCommand _refreshAllModelsCommand;
@@ -113,7 +116,9 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         IModule2DialogService module2DialogService,
         VideoEditorSettingsValidator videoEditorSettingsValidator,
         VideoEngineDiagnosticsService videoEngineDiagnosticsService,
-        IEditorFramePreviewService editorFramePreviewService)
+        IEditorFramePreviewService editorFramePreviewService,
+        EditorProxyService editorProxyService,
+        FfmpegSharedDownloaderService ffmpegSharedDownloaderService)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _aiSettingsStore = aiSettingsStore ?? throw new ArgumentNullException(nameof(aiSettingsStore));
@@ -126,8 +131,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         _dialogService = module2DialogService ?? throw new ArgumentNullException(nameof(module2DialogService));
         _aafTimelineExporter = aafTimelineExporter ?? throw new ArgumentNullException(nameof(aafTimelineExporter));
         _editorFramePreviewService = editorFramePreviewService ?? throw new ArgumentNullException(nameof(editorFramePreviewService));
+        _editorProxyService = editorProxyService ?? throw new ArgumentNullException(nameof(editorProxyService));
         ArgumentNullException.ThrowIfNull(videoEditorSettingsValidator);
         ArgumentNullException.ThrowIfNull(videoEngineDiagnosticsService);
+        ArgumentNullException.ThrowIfNull(ffmpegSharedDownloaderService);
 
         LocalAiUserSettings loadedAi = _aiSettingsStore.Load(settings);
         _localAiBaseUrl = loadedAi.BaseUrl;
@@ -148,18 +155,32 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         LoadNetworkModelRows(loadedAi.EffectiveNetworkModels);
         RebuildModelChoiceLists();
 
+        _editorPlaybackEngine = new EditorRealtimePlaybackEngine(
+            appSettings: settings,
+            getEditorSettings: () => _activeVideoEditorSettings,
+            proxyService: _editorProxyService,
+            fallbackFrameService: _editorFramePreviewService,
+            uiDispatcher: Dispatcher.CurrentDispatcher);
+
         VideoEditorSettings = new VideoEditorSettingsViewModel(
             appSettings: settings,
             initialSettings: _activeVideoEditorSettings,
             validator: videoEditorSettingsValidator,
             diagnosticsService: videoEngineDiagnosticsService,
+            proxyService: _editorProxyService,
+            sharedDownloaderService: ffmpegSharedDownloaderService,
+            dialogService: module2DialogService,
             persistSettings: PersistVideoEditorSettings,
-            isExternalBusy: () => IsAnyOperationBusy);
+            isExternalBusy: () => IsAnyOperationBusy,
+            onSharedDllsInstalled: () => VideoEditor?.NotifyNativeRuntimeUpdated(),
+            onBeforeClearProxyCache: () => _editorPlaybackEngine.ReleaseMediaHandles());
 
         VideoEditorSettings.SettingsSaved += OnVideoEditorSettingsSaved;
 
         VideoEditor = new VideoEditorViewModel(
             previewService: _editorFramePreviewService,
+            proxyService: _editorProxyService,
+            playbackEngine: _editorPlaybackEngine,
             getEditorSettings: () => _activeVideoEditorSettings,
             onQuickPreviewQualityChanged: q => VideoEditorSettings.UpdatePreviewQualityQuick(q),
             saveUnifiedProjectAsync: () => ReelBuilder!.SaveProjectFromAnyModuleAsync(VideoEditor!.ProjectName),
@@ -299,7 +320,22 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
-        set => SetProperty(ref _selectedTabIndex, value);
+        set
+        {
+            int previous = _selectedTabIndex;
+            if (SetProperty(ref _selectedTabIndex, value))
+            {
+                if (previous == 2 && value != 2)
+                {
+                    VideoEditor.PauseFromExternalPlayer();
+                }
+
+                if (value == 3)
+                {
+                    VideoEditorSettings.RefreshProxyCacheSummary();
+                }
+            }
+        }
     }
 
     public bool ShouldStartMaximizedWidescreen => _activeVideoEditorSettings.StartMaximizedWidescreen;
@@ -735,7 +771,8 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
                         HasAudioStream: info.HasAudioStream,
                         Width: info.Width,
                         Height: info.Height,
-                        Fps: info.Fps);
+                        Fps: info.Fps,
+                        VideoCodec: info.VideoCodec);
                 }
                 catch (Exception)
                 {
@@ -1493,8 +1530,10 @@ public sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        VideoEditorSettings.CancelPendingDownloadOnShutdown();
         VideoEditorSettings.SettingsSaved -= OnVideoEditorSettingsSaved;
         VideoEditor.Dispose();
+        _editorProxyService.Dispose();
         ReelBuilder.BusyStateChanged -= OnReelBuilderBusyChanged;
         ReelBuilder.Dispose();
 

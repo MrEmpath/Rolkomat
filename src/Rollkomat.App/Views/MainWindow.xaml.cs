@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.AudioTrackMediaReady += OnAudioTrackMediaReady;
         _viewModel.ReelBuilder.SeekAudioTrackRequested += OnSeekAudioTrackRequested;
         _viewModel.ReelBuilder.WorkspaceAssetsRemoved += OnWorkspaceAssetsRemoved;
+        _viewModel.VideoEditor.PlaybackStarted += OnVideoEditorPlaybackStarted;
         Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
     }
@@ -323,6 +324,14 @@ public partial class MainWindow : Window
     {
         PauseMusicTrack();
         PauseVideoPreviewIfActive();
+        _viewModel.VideoEditor.PauseFromExternalPlayer();
+    }
+
+    private void OnVideoEditorPlaybackStarted(object? sender, EventArgs e)
+    {
+        PauseMusicTrack();
+        PauseVideoPreviewIfActive();
+        PauseClipPreviewIfActive();
     }
 
     private void OnClipPreviewWindowClosed(object? sender, EventArgs e)
@@ -552,9 +561,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Prevent overlapping audio with the rendered reel video preview and workspace clip preview players.
+        // Prevent overlapping audio with the rendered reel video preview, clip preview, and Module 3 Video Editor.
         PauseVideoPreviewIfActive();
         PauseClipPreviewIfActive();
+        _viewModel.VideoEditor.PauseFromExternalPlayer();
 
         double duration = _viewModel.ReelBuilder.AudioDurationSeconds;
         if (duration > 0.0 && _musicPlayer.Position.TotalSeconds >= duration - 0.1)
@@ -670,6 +680,7 @@ public partial class MainWindow : Window
 
         PauseMusicTrack();
         PauseClipPreviewIfActive();
+        _viewModel.VideoEditor.PauseFromExternalPlayer();
         PreviewPlayer.Source = new Uri(videoFilePath, UriKind.Absolute);
         PreviewPlayer.Position = TimeSpan.Zero;
         PreviewPlayer.Play();
@@ -728,6 +739,7 @@ public partial class MainWindow : Window
 
         PauseMusicTrack();
         PauseClipPreviewIfActive();
+        _viewModel.VideoEditor.PauseFromExternalPlayer();
         PreviewPlayer.Play();
         _previewTimer.Start();
     }
@@ -836,6 +848,8 @@ public partial class MainWindow : Window
         _viewModel.ReelBuilder.AudioTrackMediaReady -= OnAudioTrackMediaReady;
         _viewModel.ReelBuilder.SeekAudioTrackRequested -= OnSeekAudioTrackRequested;
         _viewModel.ReelBuilder.WorkspaceAssetsRemoved -= OnWorkspaceAssetsRemoved;
+        _viewModel.VideoEditor.PlaybackStarted -= OnVideoEditorPlaybackStarted;
+        _viewModel.VideoEditor.PauseFromExternalPlayer();
 
         PreviewPlayer.Stop();
         PreviewPlayer.Close();

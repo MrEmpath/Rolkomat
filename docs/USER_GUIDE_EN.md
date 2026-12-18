@@ -184,30 +184,38 @@ Add files using buttons or **Windows Explorer Drag & Drop** (duplicate paths are
 
 ## 5A. Module 3: Standalone Video Editor (`Module 3: Video Editor`)
 
-Module 3 brings a widescreen multi-track non-linear video editor directly into Rollkomat so you can refine reels without needing external editors (delivered in stages: **3A Timeline Foundation** is active now; **3B Real-Time Option B Engine + Live Adjustments**, **3C Live Transitions**, and **3D Standalone MP4 + VEGAS PNG-Title Export** follow on subsequent branches).
+Module 3 brings a widescreen multi-track non-linear video editor directly into Rollkomat so you can refine reels without needing external editors (delivered in stages: **3A Timeline Foundation** and **3B Real-Time Option B Engine + Live Adjustments + Auto-Proxy** are active now; **3C Live Transitions & Full Pitch-Preserved Audio** and **3D Standalone MP4 + VEGAS PNG-Title Export** follow on subsequent branches).
 
 ### Widescreen NLE Workspace Layout (1920×1080)
-- **Top-Left — Editor Media Bin:** Click **`+ Media`** or drag video, still image (`.jpg`/`.png`/`.bmp`), or audio (`.mp3`/`.wav`) files from Windows Explorer. Drag items from the bin straight onto any compatible timeline track (or double-click / click **`→ Timeline`**). Click **`+ Text`** to insert a caption/title clip at the playhead.
-- **Top-Center — Preview Monitor:** Displays an aspect-locked `9:16` or `16:9` canvas with instant read-only FFmpeg playhead frame preview (`pipe:1`, zero temp files), live text overlay positioning, frame-step transport (`◀ -1f`, `+1f ▶`, `⏮ 0:00`), timecode readout, and quick **Preview Quality** selector (`360p` / `540p` / `720p` / `1080p`).
-- **Top-Right — Clip Inspector:** Edit selected clip timing (`Start`, `Duration`), `Speed (0.25x–4.0x)`, `Volume`, `Mute`, `Fade In/Out`, **Text / Title Overlay** styling (text, font, size, hex colors, bold, horizontal/vertical position), plus Stage 3B color/geometry adjustments and Stage 3C transitions (already saved in `.rkmproj` v2.0). Missing files on disk are safely badged **`[OFFLINE]`** without crashing.
+- **Top-Left — Editor Media Bin:** Click **`+ Media`** or drag video, still image (`.jpg`/`.png`/`.bmp`), or audio (`.mp3`/`.wav`) files from Windows Explorer. Drag items from the bin straight onto any compatible timeline track (or double-click / click **`→ Timeline`**). Click **`+ Text`** to insert a caption/title clip at the playhead, or click **`Generate Proxy`** for any selected video clip to create a lightweight fast-seek proxy stored strictly inside `<CacheDir>\proxies\` (rows display **`[PROXY]`** / **`[PROXY...]`** badges; original source files remain untouched).
+- **Top-Center — Live Preview Monitor (Option B Engine):** Powered by **`FFmpeg.AutoGen 8.1` + `SkiaSharp` + `NAudio`**. Composites all visible video/still layers (`V1..Vn`) and title overlays (`T1..Tn`) using **VEGAS Pro Z-Order** (top track covers lower track: `V1` over `V2`, `T1` over `T2`, all `T*` over `V*`) with PNG alpha transparency, Picture-in-Picture, and an **Audio Master Clock** keeping music synchronized to beats.
+  - **Transport & Shortcuts:** **`Play / Pause` (`Space`)**, **`Stop`**, **`Loop`**, **`⏮ 0:00` (`Home`)**, **`◀ -1f` (`Left`)**, **`+1f ▶` (`Right`)**, **`⏭ End` (`End`)**, and classic NLE **`J / K / L`** shuttle (reverse / pause / forward 1×–4×). All playback shortcuts automatically pause when typing in text fields, and starting playback automatically pauses Module 2 players (and vice versa).
+  - **Live Telemetry Strip:** Displays project resolution/FPS, active decoder (`NVDEC`, `D3D11VA`, or `CPU`), Skia compositor mode, `PROXY` indicator, live measured FPS, and audio backend (`WASAPI` / `WaveOut`). If FFmpeg 8.1 Shared DLLs are not staged yet, Rollkomat safely degrades to Stage 3A single-frame preview without crashing.
+- **Top-Right — Live Clip Inspector:**
+  - **Live Scrubbing + Single-Step Undo:** Dragging **Color & Geometry** sliders (`Brightness`, `Contrast`, `Saturation`, `Exposure`, `Temperature`, `Tint`, `Scale`, `Position X`, `Position Y`, `Rotation`, `Opacity`), **Text / Title Overlay** controls (caption text, font, size, hex colors, **Outline Color**, **Outline Thickness**, bold, smooth 0–100% X/Y positioning), **Speed (`0.25x–4.0x`)**, or **Audio `Volume` / `Mute`** updates the SkiaSharp preview immediately while recording **one clean Undo step** when you release the slider or leave the field.
+  - **Beat-Friendly Speed (`0.25x–4.0x`):** Changing `Speed` preserves the clip's timeline window (`Duration`) so beat-synced cuts stay aligned (clamping duration only if `SourceOut` would reach the end of the source file). Numeric `Start (s)` and `Duration (s)` fields commit on `Enter`, focus loss, or **`Apply Inspector Changes`**. Missing source files are safely badged **`[OFFLINE]`** without crashing.
 - **Bottom — Interactive Multi-Track Timeline:**
   - **Dynamic Tracks (`+ Video Track`, `+ Audio Track`, `+ Text Track`):** Every track header includes clickable **`M`** (Mute), **`S`** (Solo), **`L`** (Lock), and **`×`** (Remove) controls.
-  - **Direct Manipulation & Shortcuts:** Drag clips horizontally or across compatible unlocked tracks; drag left/right clip edges to trim (strictly clamped within source media duration); press **`S`** (`Split`) to cut at the playhead; **`Delete`** to remove a clip; **`Ctrl+Z` / `Ctrl+Y`** for bounded Undo/Redo; **`Left / Right`** arrows to step by 1 frame; **`Ctrl + Mouse Wheel`** to zoom; **`Mouse Wheel`** to pan.
+  - **Direct Manipulation & Shortcuts:** Drag clips horizontally or across compatible unlocked tracks; drag left/right clip edges to trim (strictly clamped within source media duration); press **`S`** (`Split`) to cut at the playhead; **`Delete`** to remove a clip; **`Ctrl+Z` / `Ctrl+Y`** for bounded Undo/Redo; **`Ctrl + Mouse Wheel`** to zoom; **`Mouse Wheel`** to pan.
   - **Snap to Beats & Ripple Edit:** When a Beat Grid is present (copied from Module 2), translucent beat/bar lines guide cuts cleanly; **Ripple Edit** automatically closes gaps or shifts downstream clips on the same track during deletions and right-edge trims.
 
 ---
 
-## 5B. `Video Editor Settings` Tab — Standalone Portability & Hardware Profiles
+## 5B. `Video Editor Settings` Tab — Standalone Portability, Shared DLLs & Hardware Profiles
 
-All Module 3 performance, standalone path, and hardware adaptation knobs are grouped in the dedicated **`Video Editor Settings`** tab:
+All Module 3 performance, standalone path, proxy cache, and hardware adaptation knobs are grouped in the dedicated **`Video Editor Settings`** tab:
 
 - **1-Click Hardware Profiles:**
-  - **`⚡ RTX 3060 / High Perf`:** Optimizes for modern NVIDIA GPUs (`720p` preview, `Match Project FPS`, `CUDA / NVDEC` decode, GPU Skia surface, `1024 MB` frame cache, `50 ms` WASAPI audio, `NVENC H.264` export).
-  - **`🛡 Legacy GPU / GT 540M Safe`:** Conservative CPU-safe profile for older laptops lacking NVENC/HEVC hardware decoding (`360p` Draft preview, `15 FPS` cap, `Software CPU Only` decode, `CPU Raster` compositor, `4K auto-proxy`, `WaveOut` `150 ms` latency buffer, `CPU libx264` export).
-- **Standalone Portable Operation:**
-  - Rollkomat resolves `ffmpeg.exe`, `ffprobe.exe`, and Stage 3B `FFmpeg Shared DLLs` (`avcodec`, `avformat`, `avutil`, `swscale`, `swresample`) in standalone-first order: **`<AppDir>\ffmpeg\`** → custom folder in settings → `%LocalAppData%\Rollkomat\ffmpeg-shared\` → system `PATH`.
-  - Enable **Prefer portable `<AppDir>\cache\`** to keep cache inside the application folder, and optionally create an empty **`portable.mode`** file beside `Rollkomat.App.exe` to store `local-settings.json` inside `<AppDir>\data\`.
-- **Diagnostics:** Click **`Check Video Engine & Portable Tools`** to inspect active FFmpeg/FFprobe binaries, Stage 3B Shared DLL readiness, D3D11VA/CUDA/NVENC flags, and click **`Apply Recommended Profile`** based on your current GPU.
+  - **`⚡ RTX 3060 / High Perf`:** Optimizes for modern NVIDIA GPUs (`720p` preview, `Match Project FPS`, `CUDA / NVDEC` decode, `1024 MB` frame cache, `50 ms` WASAPI audio, `NVENC H.264` export).
+  - **`🛡 Legacy GPU / GT 540M Safe`:** Conservative CPU-safe profile for older laptops lacking NVENC/HEVC hardware decoding (`360p` Draft preview, `15 FPS` cap, `Software CPU Only` decode, `CPU Raster` compositor, **Auto-Proxy for 4K / HEVC clips enabled**, `WaveOut` `150 ms` latency buffer, `CPU libx264` export).
+- **Auto-Proxy & Proxy Cache Management:**
+  - When **Auto-generate lightweight playback proxies for 4K / HEVC clips** is enabled, Rollkomat automatically generates fast-seek H.264 proxies in the background for clips `>= 2160p` or HEVC/H.265 strictly inside `<CacheDir>\proxies\` (final exports always read original source files). View live disk usage in MB and click **`Clear Proxy Cache`** anytime to delete only cached proxies.
+- **Audio Speed Policy:** Choose **`Auto-Mute Original Audio when Speed != 1.0x`** (recommended for beat-driven reels) or **`Speed Resample`** (Stage 3B simplified speed shift; full pitch-preserving time-stretch is scheduled for Stage 3C).
+- **Zero-Friction `FFmpeg 8.1 Shared DLLs` Setup & Standalone Portability:**
+  - Rollkomat resolves `ffmpeg.exe`, `ffprobe.exe`, and ABI-matched **FFmpeg 8.1 Shared DLLs** (`avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`, `swscale-9.dll`, `swresample-6.dll`) in standalone-first order: **`<AppDir>\ffmpeg\`** → custom folder in settings → `%LocalAppData%\Rollkomat\ffmpeg-shared\` → system `PATH`.
+  - Click **`Download FFmpeg 8.1 Shared DLLs`** to download the official `BtbN/FFmpeg-Builds` archive directly into your target folder (always displays an explicit URL & destination confirmation prompt first, with Zip-Slip protection), OR run `powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1 -PortableOutputDir "<AppDir>"` to stage a fully portable folder for another PC.
+  - Enable **Prefer portable `<AppDir>\cache\`** to keep cache/proxies inside the application folder, and optionally create an empty **`portable.mode`** file beside `Rollkomat.App.exe` to store `local-settings.json` inside `<AppDir>\data\`.
+- **Diagnostics:** Click **`Check Video Engine & Portable Tools`** to verify active FFmpeg/FFprobe binaries, FFmpeg 8.1 Shared DLL ABI parity, proxy cache size, and D3D11VA/CUDA/NVENC flags, then click **`Apply Recommended Profile`** if desired.
 
 ---
 
@@ -399,6 +407,9 @@ You can customize all 3 system prompts in **LM Studio Settings** to match your p
 - **Overflow Slot (`[Overflow]`):** Extra slot appended beyond target duration when `Must-include` items exceed the base beat grid.
 - **Model Guard / VRAM:** Automatic LM Studio model unloading/loading to prevent out-of-memory errors on consumer GPUs.
 - **Windows DPAPI:** Built-in Windows encryption tied to your user account, used to protect your optional LM Studio Bearer Token.
+- **Z-Order (Layer Stacking):** Vertical track priority during multi-layer compositing. Module 3 follows VEGAS Pro convention: upper tracks cover lower tracks (`V1` over `V2`, `T1` over `T2`, and all Text tracks above all Video tracks).
+- **Audio Master Clock:** Synchronizing timeline playback to the real-time audio stream so music never stutters or drifts off the beat; under heavy CPU/GPU load, video drops preview frames cleanly rather than stalling audio.
+- **Playback Proxy:** A lightweight, temporary fast-seek H.264 copy stored strictly in `<CacheDir>\proxies\` for smooth scrubbing of heavy 4K/HEVC footage on older laptops — original source files are never modified and final exports always use the originals.
 
 ---
 
@@ -410,5 +421,6 @@ You can customize all 3 system prompts in **LM Studio Settings** to match your p
 | **Model load failure / VRAM error** | Selected model exceeds free GPU memory or another large model is loaded. | Pick a smaller quantization (e.g., Q4/Q5), confirm LM Studio supports `/api/v1/models/load`, and close other GPU-heavy apps. |
 | **Frequent invalid JSON from AI** | Small/weak model or accidentally broken Master Prompt. | Click `Reset to Default` in **LM Studio Settings**, or switch to a stronger JSON-capable model (7B+ recommended). |
 | **FFmpeg missing or `pyaaf2` error** | Companion tools have not been installed yet. | Run `powershell -ExecutionPolicy Bypass -File .\scripts\setup-tools.ps1` and verify via `Check Python / pyaaf2` in Settings. |
+| **Module 3 plays in Fallback Mode / cannot start real-time Play** | ABI-matched `FFmpeg 8.1 Shared DLLs` (`avcodec-62.dll`, etc.) are not staged yet or belong to a different FFmpeg major version. | Open **`Video Editor Settings`** and click **`Download FFmpeg 8.1 Shared DLLs`** (or run `.\scripts\setup-tools.ps1`), then verify via **`Check Video Engine & Portable Tools`**. |
 | **Clips appear grayed-out (`Not analyzed`) in Module 2** | Those clips do not have `.rollkomat.json` sidecar files yet. | Click `Analyze Missing Clips` in Module 2 (or scan the folder in Module 1). |
 | **Only music is audible in VEGAS Pro 19 (silent clips)** | Default `Mute original clip audio (keep tracks)` option was enabled. | This is intentional! Original clip audio is preserved on track `A1` as muted — unmute any event directly in VEGAS Pro 19 whenever needed. |

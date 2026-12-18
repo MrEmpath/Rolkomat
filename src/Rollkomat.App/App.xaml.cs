@@ -90,9 +90,11 @@ public partial class App : Application
         var module2DialogService = new WpfModule2DialogService();
         var videoEditorSettingsValidator = new VideoEditorSettingsValidator();
         var videoEngineDiagnosticsService = new VideoEngineDiagnosticsService();
-        var editorFramePreviewService = new FfmpegEditorFramePreviewService(
-            settings,
-            () => _mainViewModel?.VideoEditorSettings.BuildSettingsOrDefault() ?? initialUserSettings.EffectiveVideoEditorSettings);
+        Func<VideoEditorSettings> getCurrentEditorSettings =
+            () => _mainViewModel?.VideoEditorSettings.BuildSettingsOrDefault() ?? initialUserSettings.EffectiveVideoEditorSettings;
+        var editorFramePreviewService = new FfmpegEditorFramePreviewService(settings, getCurrentEditorSettings);
+        var editorProxyService = new EditorProxyService(settings, getCurrentEditorSettings);
+        var ffmpegSharedDownloaderService = new FfmpegSharedDownloaderService(_httpClient);
 
         _mainViewModel = new MainWindowViewModel(
             settings,
@@ -117,7 +119,9 @@ public partial class App : Application
             module2DialogService,
             videoEditorSettingsValidator,
             videoEngineDiagnosticsService,
-            editorFramePreviewService);
+            editorFramePreviewService,
+            editorProxyService,
+            ffmpegSharedDownloaderService);
 
         var mainWindow = new MainWindow(_mainViewModel);
         MainWindow = mainWindow;

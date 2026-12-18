@@ -76,7 +76,8 @@ public sealed record EditorMediaBinItem(
     [property: JsonPropertyName("has_audio_stream")] bool HasAudioStream = false,
     [property: JsonPropertyName("width")] int Width = 0,
     [property: JsonPropertyName("height")] int Height = 0,
-    [property: JsonPropertyName("fps")] double Fps = 0.0);
+    [property: JsonPropertyName("fps")] double Fps = 0.0,
+    [property: JsonPropertyName("video_codec")] string VideoCodec = "");
 
 /// <summary>
 /// Single timeline track (Video V1..Vn, Audio A1..An, or Text T1..Tn) in Module 3.
